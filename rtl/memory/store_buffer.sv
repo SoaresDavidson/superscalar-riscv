@@ -6,12 +6,12 @@
 // de uma entrada".
 //
 // Three pointers, each an index counted modulo SB_ENTRIES plus a wrap bit
-// (sb_ptr_t, execute_pkg): tail (next entry to reserve), cmt (first entry not
-// completed) and head (next entry to write). Valid entries go from head to
-// tail - 1; the completed ones from head to cmt - 1.
+// (sb_ptr_t, execute_pkg): tail (next entry to reserve), commit_ptr (first
+// entry not committed) and head (next entry to write). Valid entries go from
+// head to tail - 1; the completed ones from head to commit_ptr - 1.
 //
-// The commit only moves cmt: the write to memory happens later, from the head,
-// when the data memory takes it. The retire_team commits at most one store
+// The commit only moves commit_ptr: the write to memory happens later, from
+// the head, when the data memory takes it. The retire_team commits at most one store
 // per cycle; the buffer counts the bits of st_commit anyway.
 //
 // The forwarding search is combinational: among the finished and completed
@@ -76,6 +76,8 @@ module store_buffer
   // ---------------------------------------------------------------------------
   // Helpers. Selects stay inside functions or continuous assigns (Icarus).
   // ---------------------------------------------------------------------------
+  // The helpers take a whole pointer or address and use only part of it.
+  /* verilator lint_off UNUSEDSIGNAL */
   function automatic int unsigned idx_of(sb_ptr_t p);
     return int'(p[SB_PTR_W-2:0]);
   endfunction
@@ -106,11 +108,17 @@ module store_buffer
     return d << {a[2:0], 3'b000};
   endfunction
 
+  // Doubleword number: the address without its 3 low bits (byte in the word).
+  function automatic logic [XLEN-4:0] dw_of(xlen_t a);
+    return a[XLEN-1:3];
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
   // ---------------------------------------------------------------------------
   // State. The ent_ prefix marks a per-entry array: ent_x[i] is field x of
   // store buffer entry i.
   // ---------------------------------------------------------------------------
-  sb_ptr_t    head, cmt, tail;
+  sb_ptr_t    head, commit_ptr, tail;
   logic [1:0] ent_state [N];
   xlen_t      ent_addr  [N];
   xlen_t      ent_data  [N];
@@ -120,32 +128,38 @@ module store_buffer
   // variable index followed by a second select).
   logic [7:0]      ent_mask [N];
   xlen_t           ent_lane [N];
-  logic [XLEN-4:0] ent_dw   [N];   // doubleword address
+  // Doubleword number (address >> 3), not the byte address with the low 3
+  // bits zeroed: both name the same 8-byte word, and the number is 3 bits
+  // narrower, so every comparator in the search is smaller. Accesses are
+  // aligned (decision 8), so none spans two doublewords, and two accesses can
+  // overlap only if their doubleword numbers are equal. The low 3 bits are not
+  // lost: they stay in ent_addr and give ent_mask and ent_lane.
+  logic [XLEN-4:0] ent_dw   [N];
   logic            ent_vis  [N];   // finished or completed: visible to loads
   int unsigned     ent_dist [N];   // entries after the head
 
   for (genvar i = 0; i < N; i++) begin : g_view
     assign ent_mask[i] = byte_mask(ent_addr[i], ent_op[i]);
     assign ent_lane[i] = lane(ent_addr[i], ent_data[i]);
-    assign ent_dw[i]   = ent_addr[i] >> 3;
+    assign ent_dw[i]   = dw_of(ent_addr[i]);
     assign ent_vis[i]  = (ent_state[i] == S_FIN) || (ent_state[i] == S_COMP);
     assign ent_dist[i] = (i + N - idx_of(head)) % N;
   end
 
-  int unsigned occ;   // entries in use
-  assign occ      = ptr_dist(tail, head);
-  assign sb_free  = SB_CNT_W'(N - occ);
-  assign sb_tail  = tail;
-  assign sb_empty = (occ == 0);
-  assign lsu_ready = 1'b1;
+  int unsigned used_entries;   // reserved, finished or completed (0..N)
+  assign used_entries = ptr_dist(tail, head);
+  assign sb_free      = SB_CNT_W'(N - used_entries);
+  assign sb_tail      = tail;
+  assign sb_empty     = (used_entries == 0);
+  assign lsu_ready    = 1'b1;
 
   // ---------------------------------------------------------------------------
   // Write to memory: the completed entry at the head
   // ---------------------------------------------------------------------------
-  int unsigned hd;
-  assign hd        = idx_of(head);
-  assign wr_valid  = (cmt != head);
-  assign wr_addr   = {ent_dw[hd], 3'b000};
+  logic [SB_PTR_W-2:0] hd;   // index of the head entry
+  assign hd        = (SB_PTR_W-1)'(idx_of(head));
+  assign wr_valid  = (commit_ptr != head);
+  assign wr_addr   = {ent_dw[hd], 3'b000};   // back to a byte address: start of the word
   assign wr_data   = ent_lane[hd];
   assign wr_strb   = ent_mask[hd];
   assign ret_valid = wr_valid && wr_ready;
@@ -160,12 +174,13 @@ module store_buffer
   logic            color_ok;   // the color points to an entry still in the buffer
 
   assign ld_mask  = byte_mask(fw_addr, fw_op);
-  assign ld_dw    = fw_addr >> 3;
+  assign ld_dw    = dw_of(fw_addr);   // doubleword number of the load, as ent_dw
   assign color_d  = ptr_dist(fw_color, head);
-  assign color_ok = color_d < occ;
+  assign color_ok = color_d < used_entries;
 
-  logic        found;
-  int unsigned best, best_d;
+  logic                found;
+  logic [SB_PTR_W-2:0] best;     // entry index of the store found
+  int unsigned         best_d;   // its distance from the head
 
   always_comb begin
     found  = 1'b0;
@@ -175,7 +190,7 @@ module store_buffer
       if (color_ok && ent_vis[i] && ent_dist[i] <= color_d && ent_dw[i] == ld_dw &&
           (ent_mask[i] & ld_mask) != '0 && (!found || ent_dist[i] > best_d)) begin
         found  = 1'b1;
-        best   = i;
+        best   = (SB_PTR_W-1)'(i);
         best_d = ent_dist[i];
       end
   end
@@ -201,22 +216,24 @@ module store_buffer
   // Entries committed in this cycle: they survive a flush of the same cycle.
   logic committing [N];
   for (genvar i = 0; i < N; i++) begin : g_cm
-    assign committing[i] = ((i + N - idx_of(cmt)) % N) < n_commit;
+    assign committing[i] = ((i + N - idx_of(commit_ptr)) % N) < n_commit;
   end
 
   xlen_t st_addr;
   logic  st_exc;
-  assign st_addr = st_resp.result;
-  assign st_exc  = st_resp.exception;
+  logic  unused_resp;   // fields of the store's response the buffer does not need
+  assign st_addr     = st_resp.result;
+  assign st_exc      = st_resp.exception;
+  assign unused_resp = &{1'b0, st_resp.dst_tag, st_resp.wr_en, st_resp.age, st_resp.cause};
 
-  sb_ptr_t cmt_next;
-  assign cmt_next = sb_ptr_add(cmt, n_commit);
+  sb_ptr_t commit_ptr_next;
+  assign commit_ptr_next = sb_ptr_add(commit_ptr, n_commit);
 
   always_ff @(posedge clk) begin
     if (reset) begin
-      head <= '0;
-      cmt  <= '0;
-      tail <= '0;
+      head       <= '0;
+      commit_ptr <= '0;
+      tail       <= '0;
       for (int i = 0; i < N; i++) ent_state[i] <= S_FREE;
     end else begin
       // Retire: the head entry was written.
@@ -228,7 +245,7 @@ module store_buffer
       // Commit: finished -> completed.
       for (int i = 0; i < N; i++)
         if (committing[i]) ent_state[i] <= S_COMP;
-      cmt <= cmt_next;
+      commit_ptr <= commit_ptr_next;
 
       if (flush) begin
         // Everything not completed goes back to free; the tail returns to
@@ -236,7 +253,7 @@ module store_buffer
         for (int i = 0; i < N; i++)
           if (!committing[i] && (ent_state[i] == S_RES || ent_state[i] == S_FIN))
             ent_state[i] <= S_FREE;
-        tail <= cmt_next;
+        tail <= commit_ptr_next;
       end else begin
         // Execution: the store AGU fills its reserved entry.
         if (st_valid && !st_exc) begin

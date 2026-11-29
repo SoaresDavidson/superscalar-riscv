@@ -412,7 +412,11 @@ module store_buffer_tb;
     chk(fw_match === 1'b1 && fw_idx === sb(1'b0, 0), "a completed store is still searched");
     wr_ready = 1'b1;
     tick();
-    chk(fw_match === 1'b0, "after A leaves, a color pointing to A selects nothing");
+    // A left; B (bytes 4..7, younger than the load) is still in the buffer.
+    // The load overlaps B, so only the color check keeps B out of the search.
+    fw_addr = 64'h8304;
+    settle();
+    chk(fw_match === 1'b0, "after A leaves, a color pointing to A selects nothing (not B)");
 
     // S12: two commits in one cycle (the retire_team commits at most one
     // store per cycle; this checks the buffer does not depend on it).
