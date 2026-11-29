@@ -77,24 +77,39 @@ module PRFRename #(
     assign alloc = (dispatch_valid && dispatch_ready && rob_ready && rs_ready) ? alloc_req : '0;
 
     // Uma fonte ou old_tag com escritor anterior no bundle usa o dst_tag dele
-    // (só os bits i < k dos one-hot de dependência podem estar ligados)
+    // (só os bits i < k dos one-hot de dependência podem estar ligados).
+    // As leituras do slot k (map_*[k], rf_*_valid[k], *_dep[k]) saem do
+    // always_comb para assigns: lidas lá dentro com índice de genvar, o Icarus
+    // deixa o processo sensível ao vetor inteiro e avisa com "sorry".
     for (genvar k = 0; k < W; k++) begin : g_intra_bundle
+        logic [TAG_W-1:0] m_rs1, m_rs2, m_old;
+        logic             v_rs1, v_rs2;
+        logic [W-1:0]     d_rs1, d_rs2, d_rd;
+        assign m_rs1 = map_rs1_tag[k];
+        assign m_rs2 = map_rs2_tag[k];
+        assign m_old = map_old_tag[k];
+        assign v_rs1 = rf_rs1_valid[k];
+        assign v_rs2 = rf_rs2_valid[k];
+        assign d_rs1 = rs1_dep[k];
+        assign d_rs2 = rs2_dep[k];
+        assign d_rd  = rd_dep[k];
+
         always_comb begin
-            src1_tag[k]     = map_rs1_tag[k];
-            src2_tag[k]     = map_rs2_tag[k];
-            old_tag[k]      = map_old_tag[k];
-            src_ready[k][0] = rf_rs1_valid[k];
-            src_ready[k][1] = rf_rs2_valid[k];
+            src1_tag[k]     = m_rs1;
+            src2_tag[k]     = m_rs2;
+            old_tag[k]      = m_old;
+            src_ready[k][0] = v_rs1;
+            src_ready[k][1] = v_rs2;
             for (int i = 0; i < W; i++) begin
-                if (i < k && rs1_dep[k][i]) begin
+                if (i < k && d_rs1[i]) begin
                     src1_tag[k]     = dst_tag[i];
                     src_ready[k][0] = 1'b0;
                 end
-                if (i < k && rs2_dep[k][i]) begin
+                if (i < k && d_rs2[i]) begin
                     src2_tag[k]     = dst_tag[i];
                     src_ready[k][1] = 1'b0;
                 end
-                if (i < k && rd_dep[k][i]) old_tag[k] = dst_tag[i];
+                if (i < k && d_rd[i]) old_tag[k] = dst_tag[i];
             end
         end
     end
