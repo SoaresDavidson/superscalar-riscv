@@ -20,6 +20,7 @@
 // speculates; the load buffer checks later).
 module store_buffer
   import execute_pkg::*;
+  import memory_pkg::*;
 #(
     parameter  int W        = 3,   // bundle width: reservations and commits per cycle
     localparam int SB_CNT_W = $clog2(SB_ENTRIES + 1),
@@ -73,46 +74,7 @@ module store_buffer
   localparam logic [1:0] S_FIN  = 2'd2;   // finished: address and data, speculative
   localparam logic [1:0] S_COMP = 2'd3;   // completed: committed, waiting to write
 
-  // ---------------------------------------------------------------------------
-  // Helpers. Selects stay inside functions or continuous assigns (Icarus).
-  // ---------------------------------------------------------------------------
-  // The helpers take a whole pointer or address and use only part of it.
-  /* verilator lint_off UNUSEDSIGNAL */
-  function automatic int unsigned idx_of(sb_ptr_t p);
-    return int'(p[SB_PTR_W-2:0]);
-  endfunction
-
-  // Position on the 2N circle: index, plus N on odd laps.
-  function automatic int unsigned ord(sb_ptr_t p);
-    return idx_of(p) + (p[SB_PTR_W-1] ? N : 0);
-  endfunction
-
-  // How far a is after b, in entries (0..2N-1).
-  function automatic int unsigned ptr_dist(sb_ptr_t a, sb_ptr_t b);
-    return (ord(a) + 2 * N - ord(b)) % (2 * N);
-  endfunction
-
-  // Bytes of the doubleword that an access touches.
-  function automatic logic [7:0] byte_mask(xlen_t a, exec_op_t op);
-    logic [7:0] m;
-    case (op)
-      AGU_LB, AGU_LBU, AGU_SB: m = 8'b0000_0001;
-      AGU_LH, AGU_LHU, AGU_SH: m = 8'b0000_0011;
-      AGU_LW, AGU_LWU, AGU_SW: m = 8'b0000_1111;
-      default:                 m = 8'b1111_1111;
-    endcase
-    return m << a[2:0];
-  endfunction
-
-  function automatic xlen_t lane(xlen_t a, xlen_t d);
-    return d << {a[2:0], 3'b000};
-  endfunction
-
-  // Doubleword number: the address without its 3 low bits (byte in the word).
-  function automatic logic [XLEN-4:0] dw_of(xlen_t a);
-    return a[XLEN-1:3];
-  endfunction
-  /* verilator lint_on UNUSEDSIGNAL */
+  // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist): memory_pkg.
 
   // ---------------------------------------------------------------------------
   // State. The ent_ prefix marks a per-entry array: ent_x[i] is field x of
@@ -143,11 +105,11 @@ module store_buffer
     assign ent_lane[i] = lane(ent_addr[i], ent_data[i]);
     assign ent_dw[i]   = dw_of(ent_addr[i]);
     assign ent_vis[i]  = (ent_state[i] == S_FIN) || (ent_state[i] == S_COMP);
-    assign ent_dist[i] = (i + N - idx_of(head)) % N;
+    assign ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
   end
 
   int unsigned used_entries;   // reserved, finished or completed (0..N)
-  assign used_entries = ptr_dist(tail, head);
+  assign used_entries = sb_ptr_dist(tail, head);
   assign sb_free      = SB_CNT_W'(N - used_entries);
   assign sb_tail      = tail;
   assign sb_empty     = (used_entries == 0);
@@ -157,7 +119,7 @@ module store_buffer
   // Write to memory: the completed entry at the head
   // ---------------------------------------------------------------------------
   logic [SB_PTR_W-2:0] hd;   // index of the head entry
-  assign hd        = (SB_PTR_W-1)'(idx_of(head));
+  assign hd        = (SB_PTR_W-1)'(sb_ptr_idx(head));
   assign wr_valid  = (commit_ptr != head);
   assign wr_addr   = {ent_dw[hd], 3'b000};   // back to a byte address: start of the word
   assign wr_data   = ent_lane[hd];
@@ -175,7 +137,7 @@ module store_buffer
 
   assign ld_mask  = byte_mask(fw_addr, fw_op);
   assign ld_dw    = dw_of(fw_addr);   // doubleword number of the load, as ent_dw
-  assign color_d  = ptr_dist(fw_color, head);
+  assign color_d  = sb_ptr_dist(fw_color, head);
   assign color_ok = color_d < used_entries;
 
   logic                found;
@@ -216,7 +178,7 @@ module store_buffer
   // Entries committed in this cycle: they survive a flush of the same cycle.
   logic committing [N];
   for (genvar i = 0; i < N; i++) begin : g_cm
-    assign committing[i] = ((i + N - idx_of(commit_ptr)) % N) < n_commit;
+    assign committing[i] = ((i + N - sb_ptr_idx(commit_ptr)) % N) < n_commit;
   end
 
   xlen_t st_addr;
@@ -257,14 +219,14 @@ module store_buffer
       end else begin
         // Execution: the store AGU fills its reserved entry.
         if (st_valid && !st_exc) begin
-          ent_state[idx_of(sb_ptr_t'(st_idx))]     <= S_FIN;
-          ent_addr[idx_of(sb_ptr_t'(st_idx))] <= st_addr;
-          ent_data[idx_of(sb_ptr_t'(st_idx))] <= st_data;
-          ent_op[idx_of(sb_ptr_t'(st_idx))]   <= st_op;
+          ent_state[sb_ptr_idx(sb_ptr_t'(st_idx))]     <= S_FIN;
+          ent_addr[sb_ptr_idx(sb_ptr_t'(st_idx))] <= st_addr;
+          ent_data[sb_ptr_idx(sb_ptr_t'(st_idx))] <= st_data;
+          ent_op[sb_ptr_idx(sb_ptr_t'(st_idx))]   <= st_op;
         end
         // Reservation: entries from the tail.
         for (int j = 0; j < W; j++)
-          if (j < n_alloc) ent_state[idx_of(sb_ptr_add(tail, j))] <= S_RES;
+          if (j < n_alloc) ent_state[sb_ptr_idx(sb_ptr_add(tail, j))] <= S_RES;
         tail <= sb_ptr_add(tail, n_alloc);
       end
     end

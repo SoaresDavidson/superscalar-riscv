@@ -6,6 +6,14 @@ load (que lê a memória e devolve o `lsu_resp`) vêm depois. O
 `core` ainda não instancia nenhum deles: o Memory continua sendo uma porta do
 `core`, que os testbenches imitam.
 
+## `memory_pkg`
+
+Funções usadas pelos dois buffers, escritas uma vez: `byte_mask` (bytes da
+palavra que um acesso toca), `lane` (dado deslocado para esses bytes), `dw_of`
+(número da palavra de 64 bits) e, por tipo de ponteiro, `sb_ptr_idx`/
+`sb_ptr_dist` e `lb_ptr_idx`/`lb_ptr_dist` (índice sem o bit de volta e
+distância entre dois ponteiros). Tipos e tamanhos continuam no `execute_pkg`.
+
 ## `store_buffer`
 
 Guarda os stores que ainda não gravaram na memória, em ordem de programa.
