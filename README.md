@@ -35,6 +35,7 @@ na wiki.
 | `make test T=register_rename` | Roda só um testbench |
 | `make test T="register_rename rob"` | Roda uma lista de testbenches |
 | `make register_rename` | Atalho: o nome do teste também é um alvo |
+| `make test-sram` | Roda o `data_mem_tb` sobre as macros SRAM do sky130 (modelo da macro em `rtl/memory/sky130/`) |
 | `make lint` | Verifica todo o RTL com o Verilator |
 | `make clean` | Apaga a pasta `build/` com os simuladores gerados |
 

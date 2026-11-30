@@ -9,8 +9,10 @@
 # otherwise sort ahead of it).
 BASE_PKG := rtl/execute/execute_pkg.sv
 # LibreLane writes its runs (netlists included) into rtl/<block>/runs/: those
-# .v files redeclare the RTL modules, so every runs/ folder is skipped.
-SKIP_RUNS := -path '*/runs' -prune -o
+# .v files redeclare the RTL modules, so every runs/ folder is skipped. So is
+# every sky130/ folder: those blocks instantiate PDK macros (SRAM), built only
+# by `make test-sram`, with the macro model kept in that folder.
+SKIP_RUNS := \( -path '*/runs' -o -path '*/sky130' \) -prune -o
 PKGS   := $(BASE_PKG) $(filter-out $(BASE_PKG),$(shell find rtl $(SKIP_RUNS) -name '*_pkg.sv' -print | sort))
 MODS   := $(shell find rtl $(SKIP_RUNS) \( -name '*.sv' -o -name '*.v' \) ! -name '*_pkg.sv' -print | sort)
 RTL    := $(PKGS) $(MODS)
@@ -39,6 +41,8 @@ PARAMS_backend := DEEP2=0 DEEP2=1
 PARAMS_core := DEEP2=0 DEEP2=1
 PARAMS_core_isa := DEEP2=0 DEEP2=1
 PARAMS_fetch := WIDTH=1 WIDTH=2 WIDTH=3 WIDTH=4
+PARAMS_data_mem := MODE=0 MODE=1 MODE=2
+PARAMS_load_pipe := MODE=0 MODE=1 MODE=2
 
 T ?= $(UNIT_TESTS) $(INTEGRATION_TESTS)
 
@@ -62,7 +66,7 @@ LIBRELANE_RUN    := docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 LIBRELANE_CONFIGS := $(wildcard rtl/*/config*.json)
 LIBRELANE_STAMP   := $(shell date +%Y-%m-%d_%H-%M-%S)
 
-.PHONY: test test-unit test-integration test-isa lint librelane librelane-image librelane-all librelane-status clean $(TESTS)
+.PHONY: test test-unit test-integration test-isa test-sram lint librelane librelane-image librelane-all librelane-status clean $(TESTS)
 .PHONY: $(LIBRELANE_CONFIGS:%=librelane-run/%)
 
 test: $(T)
@@ -77,6 +81,17 @@ $(TESTS): %: %_tb.sv $(RTL) | $(BUILD)
 	  out=$$(vvp -n $(BUILD)/$@.vvp 2>&1) || true; echo "$$out"; \
 	  echo "$$out" | grep -q PASS || { echo "$@ ($$p) FAIL"; exit 1; }; \
 	done
+
+# data_mem_tb over data_mem_sram and the OpenRAM model of the sky130 SRAM
+# macro, copied into rtl/memory/sky130/ (with one fix for Icarus, see its
+# header). Kept out of `make test`: the model's #delays need the testbench to
+# sample away from the clock edge, which only data_mem_tb does.
+SRAM_SIM := rtl/memory/sky130/data_mem_sram.sv rtl/memory/sky130/sky130_sram_2kbyte_1rw1r_32x512_8.v
+test-sram: tb/unit/data_mem_tb.sv $(RTL) $(SRAM_SIM) | $(BUILD)
+	iverilog -g2012 -Wall -I rtl -s data_mem_tb -DDATA_MEM_SRAM -o $(BUILD)/data_mem_sram.vvp \
+	  $(RTL) $(SRAM_SIM) $<
+	@out=$$(vvp -n $(BUILD)/data_mem_sram.vvp 2>&1) || true; echo "$$out"; \
+	  echo "$$out" | grep -q PASS || { echo "test-sram FAIL"; exit 1; }
 
 # Every pipeline block is its own top module until a core top exists, so
 # MULTITOP ("you probably forgot --top-module") is expected here and is the

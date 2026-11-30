@@ -72,6 +72,10 @@ When code and wiki disagree, report it instead of silently picking one.
   `make test-integration` / `make test-isa` — one suite; `make test T=decode`
   — one test.
 - `make lint` — Verilator lint over all RTL (requires `verilator`).
+- `make test-sram` — `data_mem_tb` over `data_mem_sram` and the sky130 SRAM
+  macro model (an OpenRAM copy in `rtl/memory/sky130/`, patched for Icarus).
+  `rtl/*/sky130/` folders are outside the RTL list of `make test` and
+  `make lint`.
 - A test with several parameter sets lists them in `PARAMS_<name>` in the
   Makefile.
 - The editor lints too, through `.vscode/settings.json`, and it lints **one

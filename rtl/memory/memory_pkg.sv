@@ -1,4 +1,4 @@
-// Helpers shared by the Memory blocks (store_buffer, load_buffer). Types and
+// Helpers shared by the Memory blocks (store_buffer, load_buffer, load_pipe). Types and
 // sizes (sb_ptr_t, lb_ptr_t, SB_ENTRIES, LB_ENTRIES, sb_ptr_add, lb_ptr_add)
 // live in execute_pkg; this package holds only the functions both buffers use.
 //
@@ -38,6 +38,24 @@ package memory_pkg;
   // word, and the number is 3 bits narrower, so the comparators are smaller.
   function automatic logic [XLEN-4:0] dw_of(input xlen_t a);
     return a[XLEN-1:3];
+  endfunction
+
+  // A load's result from the doubleword it reads (memory word or forwarded
+  // data, both with the bytes in place): shift the bytes down by the offset,
+  // keep the access size, then sign- or zero-extend to XLEN.
+  function automatic xlen_t load_extract(input exec_op_t op, input logic [2:0] off,
+                                         input xlen_t word);
+    xlen_t s;
+    s = word >> {off, 3'b000};
+    case (op)
+      AGU_LB:  return {{(XLEN-8){s[7]}},   s[7:0]};
+      AGU_LBU: return {{(XLEN-8){1'b0}},   s[7:0]};
+      AGU_LH:  return {{(XLEN-16){s[15]}}, s[15:0]};
+      AGU_LHU: return {{(XLEN-16){1'b0}},  s[15:0]};
+      AGU_LW:  return {{(XLEN-32){s[31]}}, s[31:0]};
+      AGU_LWU: return {{(XLEN-32){1'b0}},  s[31:0]};
+      default: return s;   // AGU_LD
+    endcase
   endfunction
 
   // ---------------------------------------------------------------------

@@ -1,16 +1,18 @@
 # `memory` — contrato de interface
 
-Blocos do Memory (decisão 17; especificação na wiki, `Memory.md`). Hoje
-existem o `store_buffer` e o `load_buffer`; a memória de dados e o caminho do
-load (que lê a memória e devolve o `lsu_resp`) vêm depois. O
-`core` ainda não instancia nenhum deles: o Memory continua sendo uma porta do
-`core`, que os testbenches imitam.
+Blocos do Memory (decisão 17; especificação na wiki, `Memory.md`): o
+`store_buffer`, o `load_buffer`, o caminho do load (`load_pipe`) e a memória
+de dados (`data_mem`, e `data_mem_sram` para a síntese). O `core` ainda não
+instancia nenhum deles (card de memória 8): o Memory continua sendo uma porta
+do `core`, que os testbenches imitam.
 
 ## `memory_pkg`
 
-Funções usadas pelos dois buffers, escritas uma vez: `byte_mask` (bytes da
+Funções usadas pelos blocos do Memory, escritas uma vez: `byte_mask` (bytes da
 palavra que um acesso toca), `lane` (dado deslocado para esses bytes), `dw_of`
-(número da palavra de 64 bits) e, por tipo de ponteiro, `sb_ptr_idx`/
+(número da palavra de 64 bits), `load_extract` (resultado do load a partir da
+palavra: desloca, corta pelo tamanho e estende o sinal ou completa com zeros)
+e, por tipo de ponteiro, `sb_ptr_idx`/
 `sb_ptr_dist` e `lb_ptr_idx`/`lb_ptr_dist` (índice sem o bit de volta e
 distância entre dois ponteiros). Tipos e tamanhos continuam no `execute_pkg`.
 
@@ -111,6 +113,89 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
 - No flush, todas as entradas sem commit voltam a *livre*, e o `tail` vai para
   o `head` (depois do `ld_commit` do mesmo ciclo).
 
+## `data_mem`
+
+Memória de dados de simulação: 1R1W, palavra de 64 bits, little-endian,
+*byte enable* na escrita, conteúdo inicial por `$readmemh`. Tabela de portas e
+contrato: wiki `Memory.md`, "Memória de dados síncrona".
+
+| Parâmetro | Padrão | Significado |
+|---|---|---|
+| `LAT` | 1 | latência da leitura, em ciclos (≥ 1) |
+| `DEPTH` | 512 | palavras de 64 bits (512 = 4 KB, como as macros) |
+| `STALL_PCT` | 0 | porcentagem de ciclos com `rd_ready = 0`, ao acaso (testes) |
+| `INIT_FILE` | `""` | arquivo do `$readmemh`, uma palavra por linha |
+
+| Grupo | Portas |
+|---|---|
+| Controle | `clk`, `reset` |
+| Leitura | `rd_valid`, `rd_addr` (entrada); `rd_ready`, `rd_resp_valid`, `rd_resp_data` (saída) |
+| Escrita | `wr_valid`, `wr_addr`, `wr_data`, `wr_strb` (entrada); `wr_ready` (saída) |
+
+### Garantias
+
+- A leitura aceita numa borda responde `LAT` ciclos depois, em ordem, sem
+  `ready`. Fora do ciclo da resposta, `rd_resp_data` é `x`, como na macro:
+  quem pediu guarda o dado.
+- A palavra é lida na borda do aceite: uma escrita aceita antes aparece, uma
+  aceita na mesma borda não.
+- Leitura e escrita na mesma linha no mesmo ciclo: a escrita espera
+  (`wr_ready = 0`) e a leitura passa.
+- Os endereços dão a volta: só os bits de índice que cabem em `DEPTH` contam.
+
+## `data_mem_sram` (`sky130/`)
+
+As mesmas portas de `data_mem` sobre duas macros
+`sky130_sram_2kbyte_1rw1r_32x512_8` (bytes 0 a 3 numa, 4 a 7 na outra; 512
+palavras, 4 KB, índice `addr[11:3]`). Latência 1, `rd_ready` sempre 1. A porta
+0 da macro só escreve, a porta 1 só lê. Fora da síntese, a instância recebe
+`VERBOSE = 0` para o modelo não imprimir cada acesso.
+
+A pasta `sky130/` também guarda uma cópia do modelo Verilog da macro (OpenRAM,
+do PDK sky130 na Ciel), com uma mudança: a declaração de `mem` subiu para
+depois dos parâmetros, porque o original lê `mem` num `$display` antes de
+declará-lo, e o Icarus recusa. O cabeçalho da cópia diz a versão do PDK de
+onde ela veio. A pasta fica fora da lista de RTL de `make test` e `make lint`;
+`make test-sram` roda o `data_mem_tb` sobre o wrapper e essa cópia. A síntese
+usa o GDS, o LEF e o `.lib` da macro direto do PDK. A configuração do LibreLane para a macro (`MACROS`,
+`PDN_MACRO_CONNECTIONS`) entra com a síntese do Memory.
+
+## `load_pipe`
+
+O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
+"Caminho do load: `load_pipe`".
+
+| Grupo | Portas |
+|---|---|
+| Controle | `clk`, `reset`, `flush` |
+| AGU de load | `agu_valid`, `agu_resp`, `agu_op`, `agu_lsq_idx`, `agu_color` (entrada); `agu_ready` (saída) |
+| Reemissão | `rq_valid`, `rq_idx`, `rq_addr`, `rq_op`, `rq_color`, `rq_dst_tag`, `rq_age` (entrada); `rq_ready` (saída) |
+| Busca no store buffer | `fw_addr`, `fw_op`, `fw_color` (saída); `fw_match`, `fw_full`, `fw_data`, `fw_idx` (entrada) |
+| Load buffer | `ex_valid`, `ex_idx`, `ex_addr`, `ex_op`, `ex_color`, `ex_dst_tag`, `ex_age`, `ex_fw_match`, `ex_fw_full`, `ex_fw_idx` (saída) |
+| Memória | `rd_valid`, `rd_addr` (saída); `rd_ready`, `rd_resp_valid`, `rd_resp_data` (entrada) |
+| Completion | `lsu_resp_valid`, `lsu_resp` (saída); `lsu_resp_ready` (entrada) |
+
+### Garantias
+
+- E1 escolhe o load mais antigo (pelo `age`) entre o reemitido e o da AGU. O
+  outro recebe `ready = 0`. Um load da AGU com exceção recebe `agu_ready = 1`
+  e é ignorado.
+- Sem match na busca, o load pede a leitura; com `fw_full`, usa `fw_data`;
+  com cobertura parcial, é aceito na hora e vai para *esperando* no load
+  buffer, sem leitura e sem resposta.
+- `ex_valid` e o `ready` da fonte só sobem no ciclo do aceite. `rd_valid` não
+  depende de `rd_ready`.
+- Uma leitura em voo por vez: E2 fica ocupado até responder. Com `LAT = 1` e
+  `lsu_resp_ready = 1`, sai um load por ciclo.
+- Uma resposta da memória que chega com `lsu_resp_ready = 0` fica guardada em
+  E2.
+- `lsu_resp` leva o dado já estendido, o `dst_tag`, o `age`, `wr_en = 1` e
+  nenhuma exceção. Um load para `x0` tem `dst_tag = 0`, que o `completion`
+  nunca escreve.
+- No flush, nada é aceito e E2 esvazia. A resposta de uma leitura já aceita é
+  descartada pelo bit `drop`, e nenhuma leitura nova sai enquanto ela não
+  chega.
+
 ## Teste
 
 `tb/unit/load_buffer_tb.sv` (54 verificações), casos L1 a L12: reset,
@@ -122,6 +207,27 @@ cheio. Seis mutações do RTL fazem o teste falhar: sem a checagem do load do
 mesmo ciclo, reemissão por índice, sem o caso do store que sai no mesmo ciclo,
 acordar sem o bit de volta, idade invertida na violação e reemissão no ciclo
 do flush.
+
+`tb/unit/data_mem_tb.sv`, casos D1 a D7, em três modos (`MODE` 0: `LAT = 1`;
+1: `LAT = 3`; 2: `LAT = 2` com `rd_ready` caindo em 30% dos ciclos) e, com
+`make test-sram`, sobre o `data_mem_sram`: reset, escrita e leitura de cada
+palavra, *byte enable* em cada posição, latência 1, leitura e escrita no mesmo
+ciclo (linhas diferentes juntas, mesma linha com a escrita esperando), leituras
+seguidas em ordem e tráfego aleatório conferido contra um modelo de
+referência. Duas mutações (sem a espera da escrita, sem *byte enable*) fazem o
+teste falhar.
+
+`tb/unit/load_pipe_tb.sv`, casos P1 a P12, nos mesmos três modos, com um
+`data_mem` de verdade: reset, todos os tamanhos e sinais em cada posição,
+forwarding, cobertura parcial, reemissão contra load da AGU (os dois lados e a
+volta do `age`), load com exceção, resposta segurada com `lsu_resp_ready = 0`
+(e loads novos esperando, com e sem forwarding), um load por ciclo com
+`LAT = 1`, flush com leitura em voo, flush com load em E2, reemissão sozinha
+e dois flushes com uma resposta descartada ainda a caminho. Oito mutações
+(reemissão sempre primeiro, sem `drop`, sem guardar a resposta da memória,
+forwarding ignorando E2 ocupado, load com exceção não aceito, leitura durante
+o `drop`, resposta no ciclo do flush, `LH` sem extensão de sinal) fazem o
+teste falhar.
 
 `tb/unit/store_buffer_tb.sv` (202 verificações), casos S1 a S12: reset,
 reserva de um bundle, execução fora de ordem com escrita em ordem (commit e
