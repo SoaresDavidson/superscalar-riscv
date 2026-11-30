@@ -87,7 +87,7 @@ module load_buffer
     sb_ptr_t ent_color[N];
     tag_t ent_dst_tag[N];
     age_t ent_age[N];
-    sb_ptr_t ent_wait[N];  // the store a waiting load waits for
+    sb_ptr_t ent_st_blocking_idx[N];  // store buffer index of the store a waiting load waits for
 
     int unsigned used_entries;  // reserved, waiting or finished (0..N)
     assign used_entries = lb_ptr_dist(tail, head);
@@ -126,7 +126,7 @@ module load_buffer
         assign ent_viol[i] = (ent_state[i] == S_FIN) && age_is_younger(
             ent_age[i], sx_age
         ) && (dw == st_dw) && ((m & st_mask) != '0);
-        assign ent_wake[i] = (ent_state[i] == S_WAIT) && ret_valid && (ent_wait[i] == ret_idx);
+        assign ent_wake[i] = (ent_state[i] == S_WAIT) && ret_valid && (ent_st_blocking_idx[i] == ret_idx);
         assign ent_rq[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
     end
 
@@ -235,7 +235,7 @@ module load_buffer
                     ent_color[ex_i]   <= ex_color;
                     ent_dst_tag[ex_i] <= ex_dst_tag;
                     ent_age[ex_i]     <= ex_age;
-                    ent_wait[ex_i]    <= ex_fw_idx;
+                    ent_st_blocking_idx[ex_i] <= ex_fw_idx;
                 end
 
                 // Reservation: entries from the tail.
