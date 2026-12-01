@@ -10,13 +10,20 @@ itself. Keys (vim style):
   gg / G          first / last        gg / G          first / last
   Ctrl-d / Ctrl-u half a page         Ctrl-d / Ctrl-u half a page
   Enter / l       logs of the run     Enter / l       open the log in less
-  r               refresh now         f               follow the log (less +F)
-  q               quit                h / Esc / q     back
+  x               run the config      f               follow the log (less +F)
+  r               refresh now         h / Esc / q     back
+  q               quit
 
 The state follows the same rules as `make librelane-status`: done when the
 last line of flow.log says "Flow complete", FAIL when error.log is not empty,
-otherwise running. A run killed midway keeps looking like it is running; the
-AGE column (time since flow.log last changed) gives it away.
+otherwise running. A run whose final/ views were saved but whose flow.log has
+no "Flow complete" line shows as ended. A run killed midway keeps looking like
+it is running; the AGE column (time since flow.log last changed) gives it away,
+and after 15 idle minutes the state turns to stalled?.
+
+x asks for confirmation, then starts `make librelane-run/<config>` in the
+background, in its own session: the run goes on if this screen is closed. The
+config shows as starting until LibreLane creates its run folder.
 """
 
 import argparse
@@ -73,6 +80,8 @@ def run_state(config, total):
         state = "done"
     elif os.path.exists(err) and os.path.getsize(err) > 0:
         state = "FAIL"
+    elif os.path.exists(os.path.join(run, "final", "metrics.json")):
+        state = "ended"
     else:
         state = "running"
     age = time.time() - os.path.getmtime(flow) if os.path.exists(flow) else None
@@ -124,8 +133,9 @@ def human_age(s):
 C_CONFIG, C_DONE, C_FAIL, C_RUN, C_STALE, C_NONE, C_STEPS, C_STEP, C_AGE, \
     C_HEAD, C_HELP, C_BAR = range(1, 13)
 
-STATE_COLOR = {"done": C_DONE, "FAIL": C_FAIL, "running": C_RUN,
-               "stalled?": C_STALE, "not run": C_NONE}
+STATE_COLOR = {"done": C_DONE, "ended": C_DONE, "FAIL": C_FAIL,
+               "running": C_RUN, "starting": C_STEPS, "stalled?": C_STALE,
+               "not run": C_NONE}
 
 
 def init_colors():
@@ -246,7 +256,7 @@ def draw_list(scr, rows, nav, msg):
         put(scr, y, x, human_age(r["age"]), age_attr | rev, 7)
         x += 7
         put(scr, y, x, r["step"], curses.color_pair(C_STEP) | rev)
-    help_ = "j/k move  gg/G ends  C-d/C-u page  Enter/l logs  r refresh  q quit"
+    help_ = "j/k move  gg/G ends  C-d/C-u page  Enter/l logs  x run  r refresh  q quit"
     put(scr, h - 1, 0, msg or help_, curses.A_DIM)
     scr.refresh()
 
@@ -285,6 +295,32 @@ def draw_logs(scr, row, items, nav, msg):
     scr.refresh()
 
 
+def start_run(config):
+    """make librelane-run/<config>, detached: it outlives this screen."""
+    return subprocess.Popen(
+        ["make", "-s", f"librelane-run/{config}"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def apply_jobs(rows, jobs):
+    """Marks the configs started here; reports the ones whose make ended."""
+    done = []
+    for row in rows:
+        job = jobs.get(row["config"])
+        if job is None:
+            continue
+        proc, t0 = job
+        new_run = row["run"] and os.path.getmtime(row["run"]) >= t0
+        if proc.poll() is None:
+            if not new_run:
+                row["state"] = "starting"
+        else:
+            done.append(f"{row['config']}: make {'OK' if proc.returncode == 0 else 'FAILED'}")
+            del jobs[row["config"]]
+    return "  ".join(done)
+
+
 def main(scr, configs, total):
     curses.curs_set(0)
     init_colors()
@@ -292,10 +328,13 @@ def main(scr, configs, total):
     list_nav, log_nav = ListNav(), ListNav()
     view, cur = "list", None
     rows, last_scan, msg = [], 0.0, ""
+    jobs = {}          # config -> (make process, start time)
+    confirm = None     # config waiting for y/n before it runs
     while True:
         now = time.time()
         if now - last_scan >= REFRESH_S:
             rows = [run_state(c, total) for c in configs]
+            msg = apply_jobs(rows, jobs) or msg
             last_scan = now
         h, _ = scr.getmaxyx()
         page = max(1, h - 4)
@@ -309,7 +348,23 @@ def main(scr, configs, total):
         if ch == -1:
             continue
         msg = ""
+        if confirm is not None:
+            if ch in (ord("y"), ord("Y")):
+                jobs[confirm] = (start_run(confirm), time.time())
+                msg = f"started {confirm}"
+                last_scan = 0.0
+            else:
+                msg = "cancelled"
+            confirm = None
+            continue
         if view == "list":
+            if ch == ord("x") and rows:
+                row = rows[list_nav.sel]
+                busy = row["state"] in ("running", "starting")
+                confirm = row["config"]
+                msg = (f"{confirm} looks busy ({row['state']}); run it again anyway? [y/N]"
+                       if busy else f"run {confirm}? [y/N]")
+                continue
             if ch == ord("q"):
                 return
             if ch == ord("r"):

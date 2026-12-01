@@ -144,6 +144,8 @@ librelane-status:
 # Same states as librelane-status, refreshed live, with colors: move with the
 # vim keys (j/k, gg/G, C-d/C-u) and press Enter or l on a config to list the
 # logs of its latest run, then Enter/l to open one in less (f follows it).
+# x runs the selected config (librelane-run/<config>, after a y/N prompt).
+# Only some configs: make librelane-watch LIBRELANE_CONFIGS='rtl/memory/config-*.json'
 librelane-watch:
 	@python3 scripts/librelane_watch.py --steps $(LIBRELANE_STEPS) $(LIBRELANE_CONFIGS)
 
