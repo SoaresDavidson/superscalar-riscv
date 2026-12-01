@@ -7,7 +7,7 @@
 // The testbench plays the neighbours:
 //   Dispatch       : drives lb_alloc.
 //   Load pipeline  : drives the execution port (ex_*), with the store buffer
-//                    search result, and takes reissued loads (rq_ready).
+//                    search result, and takes reissued loads (reissue_ready).
 //   Store buffer   : drives ret_valid / ret_idx (a store left).
 //   Store AGU      : drives sx_* (a store executed).
 //   ROB            : drives ld_commit.
@@ -51,13 +51,13 @@ module load_buffer_tb;
   logic                ret_valid;
   sb_ptr_t             ret_idx;
 
-  logic                rq_valid, rq_ready;
-  lsq_idx_t            rq_idx;
-  xlen_t               rq_addr;
-  exec_op_t            rq_op;
-  sb_ptr_t             rq_color;
-  tag_t                rq_dst_tag;
-  age_t                rq_age;
+  logic                reissue_valid, reissue_ready;
+  lsq_idx_t            reissue_idx;
+  xlen_t               reissue_addr;
+  exec_op_t            reissue_op;
+  sb_ptr_t             reissue_color;
+  tag_t                reissue_dst_tag;
+  age_t                reissue_age;
 
   logic                sx_valid;
   xlen_t               sx_addr;
@@ -118,7 +118,7 @@ module load_buffer_tb;
     ex_fw_idx   = '0;
     ret_valid   = 1'b0;
     ret_idx     = '0;
-    rq_ready    = 1'b1;
+    reissue_ready    = 1'b1;
     sx_valid    = 1'b0;
     sx_addr     = '0;
     sx_op       = AGU_SD;
@@ -187,7 +187,7 @@ module load_buffer_tb;
     do_reset();
     chk(lb_free    === LB_CNT_W'(16), "16 free entries");
     chk(lb_tail    === lb(1'b0, 0),   "tail at entry 0");
-    chk(rq_valid   === 1'b0,          "nothing to reissue");
+    chk(reissue_valid   === 1'b0,          "nothing to reissue");
     chk(viol_valid === 1'b0,          "no violation");
 
     // L2: reservations of a bundle; the mask counts, not the slot positions.
@@ -221,34 +221,34 @@ module load_buffer_tb;
     chk(ex_done === 1'b0, "partial cover: the load waits");
     tick();
     ex_valid = 1'b0;
-    chk(rq_valid === 1'b0, "the waiting load is not offered before its store leaves");
+    chk(reissue_valid === 1'b0, "the waiting load is not offered before its store leaves");
 
     // L4: the store the load waits for leaves; the load is offered for
-    // reissue with what it needs, held while rq_ready = 0, then re-executes.
+    // reissue with what it needs, held while reissue_ready = 0, then re-executes.
     cur = "L4 wakeup and reissue";
     // continues from L3: entry 2 waits for store (0, 4)
     leave(sb(1'b0, 3));
-    chk(rq_valid === 1'b0, "another store left: still waiting");
+    chk(reissue_valid === 1'b0, "another store left: still waiting");
     leave(sb(1'b0, 4));
-    chk(rq_valid   === 1'b1,          "its store left: offered for reissue");
-    chk(rq_idx     === lb(1'b0, 2),   "rq_idx: its load buffer entry");
-    chk(rq_addr    === 64'h8010,      "rq_addr");
-    chk(rq_op      === AGU_LD,        "rq_op");
-    chk(rq_dst_tag === 6'd22,         "rq_dst_tag");
-    chk(rq_age     === 8'd12,         "rq_age");
-    chk(rq_color   === sb(1'b0, 3),   "rq_color");
-    rq_ready = 1'b0;
+    chk(reissue_valid   === 1'b1,          "its store left: offered for reissue");
+    chk(reissue_idx     === lb(1'b0, 2),   "reissue_idx: its load buffer entry");
+    chk(reissue_addr    === 64'h8010,      "reissue_addr");
+    chk(reissue_op      === AGU_LD,        "reissue_op");
+    chk(reissue_dst_tag === 6'd22,         "reissue_dst_tag");
+    chk(reissue_age     === 8'd12,         "reissue_age");
+    chk(reissue_color   === sb(1'b0, 3),   "reissue_color");
+    reissue_ready = 1'b0;
     tick();
-    chk(rq_valid === 1'b1 && rq_idx === lb(1'b0, 2), "held, same load");
-    rq_ready = 1'b1;
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 2), "held, same load");
+    reissue_ready = 1'b1;
     tick();
-    chk(rq_valid === 1'b0, "reissued exactly once");
+    chk(reissue_valid === 1'b0, "reissued exactly once");
     set_ex(lb(1'b0, 2), 64'h8010, AGU_LD, 8'd12, 6'd22, 0, '0);
     settle();
     chk(ex_done === 1'b1, "re-executed after the store left: reads memory");
     tick();
     ex_valid = 1'b0;
-    chk(rq_valid === 1'b0, "nothing else to reissue");
+    chk(reissue_valid === 1'b0, "nothing else to reissue");
 
     // L5: the load decides to wait in the very cycle its store leaves: it
     // must not wait for a store that never leaves again.
@@ -262,7 +262,7 @@ module load_buffer_tb;
     chk(ex_done === 1'b0, "still not done: the memory read of this cycle misses the write");
     tick();
     idle();
-    chk(rq_valid === 1'b1 && rq_idx === lb(1'b0, 0), "ready for reissue at once");
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 0), "ready for reissue at once");
 
     // L6: a store with the same index but the other wrap bit is another
     // store: it does not wake the load.
@@ -271,9 +271,9 @@ module load_buffer_tb;
     alloc(1);
     exec(lb(1'b0, 0), 64'h8030, AGU_LD, 8'd40, 6'd6, 2, sb(1'b1, 5));
     leave(sb(1'b0, 5));
-    chk(rq_valid === 1'b0, "index 5 of the other lap: still waiting");
+    chk(reissue_valid === 1'b0, "index 5 of the other lap: still waiting");
     leave(sb(1'b1, 5));
-    chk(rq_valid === 1'b1, "the right store: woken");
+    chk(reissue_valid === 1'b1, "the right store: woken");
 
     // L7: two waiting loads wake together; the older (by age) is offered
     // first, even at a higher entry index.
@@ -283,11 +283,11 @@ module load_buffer_tb;
     exec(lb(1'b0, 0), 64'h8040, AGU_LD, 8'd51, 6'd7, 2, sb(1'b0, 1));   // younger, entry 0
     exec(lb(1'b0, 1), 64'h8048, AGU_LD, 8'd50, 6'd8, 2, sb(1'b0, 1));   // older,   entry 1
     leave(sb(1'b0, 1));
-    chk(rq_valid === 1'b1 && rq_age === 8'd50 && rq_idx === lb(1'b0, 1), "the older first");
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd50 && reissue_idx === lb(1'b0, 1), "the older first");
     tick();
-    chk(rq_valid === 1'b1 && rq_age === 8'd51 && rq_idx === lb(1'b0, 0), "then the younger");
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd51 && reissue_idx === lb(1'b0, 0), "then the younger");
     tick();
-    chk(rq_valid === 1'b0, "each offered once");
+    chk(reissue_valid === 1'b0, "each offered once");
 
     // L8: violation check when a store executes. A: LD 0x8100, age 10.
     // B: LW 0x8200 (bytes 0..3), age 20. C: waits (has not read), age 30.
@@ -372,17 +372,17 @@ module load_buffer_tb;
     exec(lb(1'b0, 0), 64'h8600, AGU_LD, 8'd80, 6'd16, 0, '0);
     exec(lb(1'b0, 1), 64'h8608, AGU_LD, 8'd81, 6'd17, 2, sb(1'b0, 9));
     leave(sb(1'b0, 9));
-    chk(rq_valid === 1'b1, "the waiting load is ready");
+    chk(reissue_valid === 1'b1, "the waiting load is ready");
     flush     = 1'b1;
     ld_commit = 3'b001;
     settle();
-    chk(rq_valid === 1'b0, "no reissue in the flush cycle");
+    chk(reissue_valid === 1'b0, "no reissue in the flush cycle");
     tick();
     flush     = 1'b0;
     ld_commit = '0;
     chk(lb_free === LB_CNT_W'(16), "all free");
     chk(lb_tail === lb(1'b0, 1),   "tail at the head, after the committed load");
-    chk(rq_valid === 1'b0,         "nothing left to reissue");
+    chk(reissue_valid === 1'b0,         "nothing left to reissue");
     set_store(64'h8608, AGU_SD, 8'd1);
     settle();
     chk(viol_valid === 1'b0, "flushed loads are gone from the check");

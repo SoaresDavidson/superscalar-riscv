@@ -90,7 +90,7 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
 | Dispatch | `lb_alloc[W]` (entrada); `lb_free`, `lb_tail` (saída) |
 | Execução do load | `ex_valid`, `ex_idx`, `ex_addr`, `ex_op`, `ex_color`, `ex_dst_tag`, `ex_age`, `ex_fw_match`, `ex_fw_full`, `ex_fw_idx` (entrada); `ex_done` (saída) |
 | Store que saiu | `ret_valid`, `ret_idx` (entrada, do `store_buffer`) |
-| Reemissão | `rq_valid`, `rq_idx`, `rq_addr`, `rq_op`, `rq_color`, `rq_dst_tag`, `rq_age` (saída); `rq_ready` (entrada) |
+| Reemissão | `reissue_valid`, `reissue_idx`, `reissue_addr`, `reissue_op`, `reissue_color`, `reissue_dst_tag`, `reissue_age` (saída); `reissue_ready` (entrada) |
 | Execução do store | `sx_valid`, `sx_addr`, `sx_op`, `sx_age` (entrada) |
 | Violação | `viol_valid`, `viol_age` (saída, combinacional) |
 | ROB | `ld_commit[W]` (entrada) |
@@ -169,7 +169,7 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 |---|---|
 | Controle | `clk`, `reset`, `flush` |
 | AGU de load | `agu_valid`, `agu_resp`, `agu_op`, `agu_lsq_idx`, `agu_color` (entrada); `agu_ready` (saída) |
-| Reemissão | `rq_valid`, `rq_idx`, `rq_addr`, `rq_op`, `rq_color`, `rq_dst_tag`, `rq_age` (entrada); `rq_ready` (saída) |
+| Reemissão | `reissue_valid`, `reissue_idx`, `reissue_addr`, `reissue_op`, `reissue_color`, `reissue_dst_tag`, `reissue_age` (entrada); `reissue_ready` (saída) |
 | Busca no store buffer | `fw_addr`, `fw_op`, `fw_color` (saída); `fw_match`, `fw_full`, `fw_data`, `fw_idx` (entrada) |
 | Load buffer | `ex_valid`, `ex_idx`, `ex_addr`, `ex_op`, `ex_color`, `ex_dst_tag`, `ex_age`, `ex_fw_match`, `ex_fw_full`, `ex_fw_idx` (saída) |
 | Memória | `rd_valid`, `rd_addr` (saída); `rd_ready`, `rd_resp_valid`, `rd_resp_data` (entrada) |

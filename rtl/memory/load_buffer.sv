@@ -48,14 +48,14 @@ module load_buffer
     input sb_ptr_t ret_idx,
 
     // Reissue: the oldest load ready to execute again
-    output logic     rq_valid,
-    input  logic     rq_ready,
-    output lsq_idx_t rq_idx,
-    output xlen_t    rq_addr,
-    output exec_op_t rq_op,
-    output sb_ptr_t  rq_color,
-    output tag_t     rq_dst_tag,
-    output age_t     rq_age,
+    output logic     reissue_valid,
+    input  logic     reissue_ready,
+    output lsq_idx_t reissue_idx,
+    output xlen_t    reissue_addr,
+    output exec_op_t reissue_op,
+    output sb_ptr_t  reissue_color,
+    output tag_t     reissue_dst_tag,
+    output age_t     reissue_age,
 
     // Store execution (from the store AGU) and the violation it may cause
     input  logic     sx_valid,
@@ -89,7 +89,10 @@ module load_buffer
     age_t ent_age[N];
     sb_ptr_t ent_st_blocking_idx[N];  // store buffer index of the store a waiting load waits for
 
-    int unsigned used_entries;  // reserved, waiting or finished (0..N)
+    // Counts are logic [31:0], not int unsigned: int is a 2-state type with an
+    // initial value of 0, which slang passes to Yosys as an init value, and
+    // Yosys then aborts on conflicting init values.
+    logic [31:0] used_entries;  // reserved, waiting or finished (0..N)
     assign used_entries = lb_ptr_dist(tail, head);
     assign lb_free      = LB_CNT_W'(N - used_entries);
     assign lb_tail      = tail;
@@ -116,7 +119,7 @@ module load_buffer
 
     logic ent_viol[N];  // a finished load younger than the store overlaps it
     logic ent_wake[N];  // a waiting load whose store leaves now
-    logic ent_rq  [N];  // ready for reissue
+    logic ent_reissue  [N];  // ready for reissue
 
     for (genvar i = 0; i < N; i++) begin : g_view
         logic [     7:0] m;
@@ -127,7 +130,7 @@ module load_buffer
             ent_age[i], sx_age
         ) && (dw == st_dw) && ((m & st_mask) != '0);
         assign ent_wake[i] = (ent_state[i] == S_WAIT) && ret_valid && (ent_st_blocking_idx[i] == ret_idx);
-        assign ent_rq[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
+        assign ent_reissue[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
     end
 
     // ---------------------------------------------------------------------------
@@ -156,31 +159,31 @@ module load_buffer
     // Reissue: the oldest ready load (no break: an entry replaces the best so
     // far when the best is younger than it)
     // ---------------------------------------------------------------------------
-    logic        rq_found;
-    int unsigned rq_best;
+    logic        reissue_found;
+    logic [31:0] reissue_best;
 
     always_comb begin
-        rq_found = 1'b0;
-        rq_best  = 0;
+        reissue_found = 1'b0;
+        reissue_best  = 0;
         for (int i = 0; i < N; i++)
-        if (ent_rq[i] && (!rq_found || age_is_younger(ent_age[rq_best], ent_age[i]))) begin
-            rq_found = 1'b1;
-            rq_best  = i;
+        if (ent_reissue[i] && (!reissue_found || age_is_younger(ent_age[reissue_best], ent_age[i]))) begin
+            reissue_found = 1'b1;
+            reissue_best  = i;
         end
     end
 
-    assign rq_valid   = rq_found && !flush;
-    assign rq_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (rq_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(rq_best)});
-    assign rq_addr    = ent_addr[rq_best];
-    assign rq_op      = ent_op[rq_best];
-    assign rq_color   = ent_color[rq_best];
-    assign rq_dst_tag = ent_dst_tag[rq_best];
-    assign rq_age     = ent_age[rq_best];
+    assign reissue_valid   = reissue_found && !flush;
+    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (reissue_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(reissue_best)});
+    assign reissue_addr    = ent_addr[reissue_best];
+    assign reissue_op      = ent_op[reissue_best];
+    assign reissue_color   = ent_color[reissue_best];
+    assign reissue_dst_tag = ent_dst_tag[reissue_best];
+    assign reissue_age     = ent_age[reissue_best];
 
     // ---------------------------------------------------------------------------
     // Update
     // ---------------------------------------------------------------------------
-    int unsigned n_alloc, n_commit;
+    logic [31:0] n_alloc, n_commit;
     always_comb begin
         n_alloc  = 0;
         n_commit = 0;
@@ -221,9 +224,9 @@ module load_buffer
                 for (int i = 0; i < N; i++) if (ent_wake[i]) ent_ready[i] <= 1'b1;
 
                 // Reissue taken: the load is in flight again until it re-executes.
-                if (rq_valid && rq_ready) begin
-                    ent_state[rq_best] <= S_RES;
-                    ent_ready[rq_best] <= 1'b0;
+                if (reissue_valid && reissue_ready) begin
+                    ent_state[reissue_best] <= S_RES;
+                    ent_ready[reissue_best] <= 1'b0;
                 end
 
                 // Execution: finished, or waiting for the store that blocks it.

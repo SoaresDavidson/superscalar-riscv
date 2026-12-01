@@ -37,14 +37,14 @@ module load_pipe
     input  sb_ptr_t  agu_color,
 
     // Reissue (load buffer)
-    input  logic     rq_valid,
-    output logic     rq_ready,
-    input  lsq_idx_t rq_idx,
-    input  xlen_t    rq_addr,
-    input  exec_op_t rq_op,
-    input  sb_ptr_t  rq_color,
-    input  tag_t     rq_dst_tag,
-    input  age_t     rq_age,
+    input  logic     reissue_valid,
+    output logic     reissue_ready,
+    input  lsq_idx_t reissue_idx,
+    input  xlen_t    reissue_addr,
+    input  exec_op_t reissue_op,
+    input  sb_ptr_t  reissue_color,
+    input  tag_t     reissue_dst_tag,
+    input  age_t     reissue_age,
 
     // Store buffer search
     output xlen_t    fw_addr,
@@ -97,29 +97,31 @@ module load_pipe
   logic unused_resp;   // fields of the AGU response the load path does not need
   assign unused_resp = &{1'b0, agu_resp.wr_en, agu_resp.cause};
 
-  logic agu_cand;   // an AGU load that takes the path (no exception)
-  logic pick_rq;    // the reissued load goes this cycle
-  assign agu_cand = agu_valid && !agu_exc;
-  assign pick_rq  = rq_valid && (!agu_cand || age_is_younger(agu_age, rq_age));
+  logic agu_cand;       // an AGU load that takes the path (no exception)
+  logic pick_reissue;   // the reissued load goes this cycle
+  assign agu_cand     = agu_valid && !agu_exc;
+  assign pick_reissue = reissue_valid && (!agu_cand || age_is_younger(agu_age, reissue_age));
 
-  logic     s_valid;
-  lsq_idx_t s_idx;
-  xlen_t    s_addr;
-  exec_op_t s_op;
-  sb_ptr_t  s_color;
-  tag_t     s_tag;
-  age_t     s_age;
-  assign s_valid = (agu_cand || rq_valid) && !flush;
-  assign s_idx   = pick_rq ? rq_idx     : agu_lsq_idx;
-  assign s_addr  = pick_rq ? rq_addr    : agu_addr;
-  assign s_op    = exec_op_t'(pick_rq ? rq_op : agu_op);
-  assign s_color = pick_rq ? rq_color   : agu_color;
-  assign s_tag   = pick_rq ? rq_dst_tag : agu_tag;
-  assign s_age   = pick_rq ? rq_age     : agu_age;
+  // The load in E1 this cycle: the reissued one or the AGU's, whichever
+  // pick_reissue chose. The rest of E1 reads only these.
+  logic     e1_valid;
+  lsq_idx_t e1_idx;
+  xlen_t    e1_addr;
+  exec_op_t e1_op;
+  sb_ptr_t  e1_color;
+  tag_t     e1_tag;
+  age_t     e1_age;
+  assign e1_valid = (agu_cand || reissue_valid) && !flush;
+  assign e1_idx   = pick_reissue ? reissue_idx     : agu_lsq_idx;
+  assign e1_addr  = pick_reissue ? reissue_addr    : agu_addr;
+  assign e1_op    = exec_op_t'(pick_reissue ? reissue_op : agu_op);
+  assign e1_color = pick_reissue ? reissue_color   : agu_color;
+  assign e1_tag   = pick_reissue ? reissue_dst_tag : agu_tag;
+  assign e1_age   = pick_reissue ? reissue_age     : agu_age;
 
-  assign fw_addr  = s_addr;
-  assign fw_op    = s_op;
-  assign fw_color = s_color;
+  assign fw_addr  = e1_addr;
+  assign fw_op    = e1_op;
+  assign fw_color = e1_color;
 
   // ---------------------------------------------------------------------------
   // E2 state
@@ -147,20 +149,20 @@ module load_pipe
   logic partial, read_ok, accept;
   assign partial  = fw_match && !fw_full;
   assign read_ok  = !drop || rd_resp_valid;   // the dropped answer leaves this cycle
-  assign rd_valid = s_valid && !fw_match && e2_free && read_ok;
-  assign rd_addr  = {dw_of(s_addr), 3'b000};
-  assign accept   = s_valid && (partial || (fw_full && e2_free) || (rd_valid && rd_ready));
+  assign rd_valid = e1_valid && !fw_match && e2_free && read_ok;
+  assign rd_addr  = {dw_of(e1_addr), 3'b000};
+  assign accept   = e1_valid && (partial || (fw_full && e2_free) || (rd_valid && rd_ready));
 
-  assign agu_ready = (agu_valid && agu_exc) || (accept && !pick_rq);
-  assign rq_ready  = accept && pick_rq;
+  assign agu_ready = (agu_valid && agu_exc) || (accept && !pick_reissue);
+  assign reissue_ready  = accept && pick_reissue;
 
   assign ex_valid    = accept;
-  assign ex_idx      = s_idx;
-  assign ex_addr     = s_addr;
-  assign ex_op       = s_op;
-  assign ex_color    = s_color;
-  assign ex_dst_tag  = s_tag;
-  assign ex_age      = s_age;
+  assign ex_idx      = e1_idx;
+  assign ex_addr     = e1_addr;
+  assign ex_op       = e1_op;
+  assign ex_color    = e1_color;
+  assign ex_dst_tag  = e1_tag;
+  assign ex_age      = e1_age;
   assign ex_fw_match = fw_match;
   assign ex_fw_full  = fw_full;
   assign ex_fw_idx   = fw_idx;
@@ -185,8 +187,8 @@ module load_pipe
     lsu_resp.cause     = CAUSE_NONE;
   end
 
-  logic [2:0] s_off;
-  assign s_off = s_addr[2:0];
+  logic [2:0] e1_off;
+  assign e1_off = e1_addr[2:0];
 
   always_ff @(posedge clk) begin
     if (reset) begin
@@ -216,10 +218,10 @@ module load_pipe
         e2_valid <= 1'b1;
         e2_have  <= fw_full;
         e2_data  <= fw_data;
-        e2_op    <= s_op;
-        e2_off   <= s_off;
-        e2_tag   <= s_tag;
-        e2_age   <= s_age;
+        e2_op    <= e1_op;
+        e2_off   <= e1_off;
+        e2_tag   <= e1_tag;
+        e2_age   <= e1_age;
       end
     end
   end

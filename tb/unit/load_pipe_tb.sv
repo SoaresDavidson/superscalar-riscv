@@ -7,7 +7,7 @@
 // The testbench plays the neighbours of the load_pipe:
 //   Load AGU      : agu_valid / agu_resp / agu_op / agu_lsq_idx / agu_color,
 //                   held until agu_ready (back-pressure).
-//   Load buffer   : rq_* (reissue), and watches ex_*.
+//   Load buffer   : reissue_* (reissue), and watches ex_*.
 //   Store buffer  : answers the search with fw_match / fw_full / fw_data /
 //                   fw_idx, set by each case.
 //   Completion    : lsu_resp_ready (1 unless a case says so).
@@ -49,13 +49,13 @@ module load_pipe_tb;
   lsq_idx_t  agu_lsq_idx;
   sb_ptr_t   agu_color;
 
-  logic      rq_valid, rq_ready;
-  lsq_idx_t  rq_idx;
-  xlen_t     rq_addr;
-  exec_op_t  rq_op;
-  sb_ptr_t   rq_color;
-  tag_t      rq_dst_tag;
-  age_t      rq_age;
+  logic      reissue_valid, reissue_ready;
+  lsq_idx_t  reissue_idx;
+  xlen_t     reissue_addr;
+  exec_op_t  reissue_op;
+  sb_ptr_t   reissue_color;
+  tag_t      reissue_dst_tag;
+  age_t      reissue_age;
 
   xlen_t     fw_addr;
   exec_op_t  fw_op;
@@ -92,7 +92,7 @@ module load_pipe_tb;
   load_pipe dut (
       .clk, .reset, .flush,
       .agu_valid, .agu_ready, .agu_resp, .agu_op, .agu_lsq_idx, .agu_color,
-      .rq_valid, .rq_ready, .rq_idx, .rq_addr, .rq_op, .rq_color, .rq_dst_tag, .rq_age,
+      .reissue_valid, .reissue_ready, .reissue_idx, .reissue_addr, .reissue_op, .reissue_color, .reissue_dst_tag, .reissue_age,
       .fw_addr, .fw_op, .fw_color, .fw_match, .fw_full, .fw_data, .fw_idx,
       .ex_valid, .ex_idx, .ex_addr, .ex_op, .ex_color, .ex_dst_tag, .ex_age,
       .ex_fw_match, .ex_fw_full, .ex_fw_idx,
@@ -168,13 +168,13 @@ module load_pipe_tb;
     agu_op         = AGU_LD;
     agu_lsq_idx    = '0;
     agu_color      = '0;
-    rq_valid       = 1'b0;
-    rq_idx         = '0;
-    rq_addr        = '0;
-    rq_op          = AGU_LD;
-    rq_color       = '0;
-    rq_dst_tag     = '0;
-    rq_age         = '0;
+    reissue_valid       = 1'b0;
+    reissue_idx         = '0;
+    reissue_addr        = '0;
+    reissue_op          = AGU_LD;
+    reissue_color       = '0;
+    reissue_dst_tag     = '0;
+    reissue_age         = '0;
     fw_match       = 1'b0;
     fw_full        = 1'b0;
     fw_data        = '0;
@@ -207,13 +207,13 @@ module load_pipe_tb;
   endtask
 
   task automatic set_rq(xlen_t a, exec_op_t op, tag_t tag, age_t age, int idx);
-    rq_valid   = 1'b1;
-    rq_addr    = a;
-    rq_op      = op;
-    rq_dst_tag = tag;
-    rq_age     = age;
-    rq_idx     = lsq_idx_t'(idx);
-    rq_color   = sb_ptr_t'(idx + 2);
+    reissue_valid   = 1'b1;
+    reissue_addr    = a;
+    reissue_op      = op;
+    reissue_dst_tag = tag;
+    reissue_age     = age;
+    reissue_idx     = lsq_idx_t'(idx);
+    reissue_color   = sb_ptr_t'(idx + 2);
   endtask
 
   // Holds the AGU load until it is accepted; checks the ex_* report of the
@@ -285,7 +285,7 @@ module load_pipe_tb;
     chk(lsu_resp_valid === 1'b0, "no response");
     chk(rd_valid === 1'b0,       "no read");
     chk(ex_valid === 1'b0,       "no execution");
-    chk(rq_ready === 1'b0,       "no reissue taken");
+    chk(reissue_ready === 1'b0,       "no reissue taken");
 
     // P2: every load size and sign, in every aligned position.
     cur = "P2 sizes and signs";
@@ -350,7 +350,7 @@ module load_pipe_tb;
       settle();
       chk(agu_ready === 1'b0, "the younger AGU load waits");
       chk(fw_addr === 64'h400, "the search uses the reissued load");
-      if (rq_ready) begin
+      if (reissue_ready) begin
         chk(ex_valid === 1'b1 && ex_idx === lsq_idx_t'(3) && ex_color === sb_ptr_t'(5),
             "ex_* carry the reissued load");
         got = 1'b1;
@@ -358,7 +358,7 @@ module load_pipe_tb;
       tick();
     end
     chk(got, "the reissued load is taken");
-    rq_valid = 1'b0;
+    reissue_valid = 1'b0;
     expect_resp(64'h4444_4444_4444_4444, tag_t'(12), age_t'(40));
     agu_load(64'h408, AGU_LD, tag_t'(13), age_t'(41), 4);
     expect_resp(64'h5555_5555_5555_5555, tag_t'(13), age_t'(41));
@@ -369,11 +369,11 @@ module load_pipe_tb;
     got = 1'b0;
     for (int t = 0; t < 100 && !got; t++) begin
       settle();
-      got = rq_ready;
+      got = reissue_ready;
       tick();
     end
     chk(got, "the reissued load goes after");
-    rq_valid = 1'b0;
+    reissue_valid = 1'b0;
     expect_resp(64'h4444_4444_4444_4444, tag_t'(14), age_t'(51));
     // ages across the wrap of the counter: 2^AGE_W - 1 is older than 1
     set_rq(64'h400, AGU_LD, tag_t'(16), age_t'(1), 3);
@@ -382,10 +382,10 @@ module load_pipe_tb;
     got = 1'b0;
     for (int t = 0; t < 100 && !got; t++) begin
       settle();
-      got = rq_ready;
+      got = reissue_ready;
       tick();
     end
-    rq_valid = 1'b0;
+    reissue_valid = 1'b0;
     expect_resp(64'h4444_4444_4444_4444, tag_t'(16), age_t'(1));
 
     // P6: an AGU load with an exception is taken and ignored: the exception
@@ -486,11 +486,11 @@ module load_pipe_tb;
     got = 1'b0;
     for (int t = 0; t < 100 && !got; t++) begin
       settle();
-      got = rq_ready;
+      got = reissue_ready;
       tick();
     end
     chk(got, "the reissue is taken");
-    rq_valid = 1'b0;
+    reissue_valid = 1'b0;
     expect_resp(64'hFFFF_FFFF_FFFF_FFFF, tag_t'(34), age_t'(94));
 
     // P12: two flushes while the answer of a cancelled read is still coming.

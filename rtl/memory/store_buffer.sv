@@ -98,7 +98,7 @@ module store_buffer
   // lost: they stay in ent_addr and give ent_mask and ent_lane.
   logic [XLEN-4:0] ent_dw   [N];
   logic            ent_vis  [N];   // finished or completed: visible to loads
-  int unsigned     ent_dist [N];   // entries after the head
+  logic [31:0]     ent_dist [N];   // entries after the head
 
   for (genvar i = 0; i < N; i++) begin : g_view
     assign ent_mask[i] = byte_mask(ent_addr[i], ent_op[i]);
@@ -108,7 +108,10 @@ module store_buffer
     assign ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
   end
 
-  int unsigned used_entries;   // reserved, finished or completed (0..N)
+  // Counts and distances are logic [31:0], not int unsigned: int is a 2-state
+  // type with an initial value of 0, which slang passes to Yosys as an init
+  // value, and Yosys then aborts on conflicting init values.
+  logic [31:0] used_entries;   // reserved, finished or completed (0..N)
   assign used_entries = sb_ptr_dist(tail, head);
   assign sb_free      = SB_CNT_W'(N - used_entries);
   assign sb_tail      = tail;
@@ -132,7 +135,7 @@ module store_buffer
   // ---------------------------------------------------------------------------
   logic [7:0]      ld_mask;
   logic [XLEN-4:0] ld_dw;
-  int unsigned     color_d;
+  logic [31:0]     color_d;
   logic            color_ok;   // the color points to an entry still in the buffer
 
   assign ld_mask  = byte_mask(fw_addr, fw_op);
@@ -142,7 +145,7 @@ module store_buffer
 
   logic                found;
   logic [SB_PTR_W-2:0] best;     // entry index of the store found
-  int unsigned         best_d;   // its distance from the head
+  logic [31:0]         best_d;   // its distance from the head
 
   always_comb begin
     found  = 1'b0;
@@ -165,7 +168,7 @@ module store_buffer
   // ---------------------------------------------------------------------------
   // Update
   // ---------------------------------------------------------------------------
-  int unsigned n_alloc, n_commit;
+  logic [31:0] n_alloc, n_commit;
   always_comb begin
     n_alloc  = 0;
     n_commit = 0;
