@@ -90,6 +90,7 @@ make librelane                                     # exemplo spm
 make librelane LIBRELANE_CONFIG=rtl/rename/config.json   # bloco de rename
 make librelane-all -j4                             # todas as configs rtl/*/config*.json
 make -s librelane-status                           # progresso da última rodada de cada config
+make librelane-watch                               # o mesmo, ao vivo e navegável (j/k, Enter abre os logs)
 ```
 
 Os resultados ficam em `runs/`, ao lado da config.

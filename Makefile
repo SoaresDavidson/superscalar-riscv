@@ -66,7 +66,7 @@ LIBRELANE_RUN    := docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 LIBRELANE_CONFIGS := $(wildcard rtl/*/config*.json)
 LIBRELANE_STAMP   := $(shell date +%Y-%m-%d_%H-%M-%S)
 
-.PHONY: test test-unit test-integration test-isa test-sram lint librelane librelane-image librelane-all librelane-status clean $(TESTS)
+.PHONY: test test-unit test-integration test-isa test-sram lint librelane librelane-image librelane-all librelane-status librelane-watch clean $(TESTS)
 .PHONY: $(LIBRELANE_CONFIGS:%=librelane-run/%)
 
 test: $(T)
@@ -126,7 +126,8 @@ $(LIBRELANE_CONFIGS:%=librelane-run/%): librelane-run/%: librelane-image
 # Progress of the latest run of each config: steps done and the current step.
 # A full Classic run of these configs creates 74 step folders (80 steps, 6
 # gated off), so the total is approximate for a config with other RUN_* flags.
-# A run killed midway keeps showing "running". Use: watch -n 10 make -s librelane-status
+# A run killed midway keeps showing "running". For a live view, use
+# librelane-watch below.
 LIBRELANE_STEPS := 74
 librelane-status:
 	@for c in $(LIBRELANE_CONFIGS); do \
@@ -139,6 +140,12 @@ librelane-status:
 	  fi; \
 	  printf '%-30s %-8s %3s/%s  %s\n' $$c "$$s" $$n $(LIBRELANE_STEPS) "$$step"; \
 	done
+
+# Same states as librelane-status, refreshed live, with colors: move with the
+# vim keys (j/k, gg/G, C-d/C-u) and press Enter or l on a config to list the
+# logs of its latest run, then Enter/l to open one in less (f follows it).
+librelane-watch:
+	@python3 scripts/librelane_watch.py --steps $(LIBRELANE_STEPS) $(LIBRELANE_CONFIGS)
 
 $(BUILD):
 	mkdir -p $@
