@@ -14,12 +14,22 @@ itself. Keys (vim style):
   r               refresh now         h / Esc / q     back
   q               quit
 
-The state follows the same rules as `make librelane-status`: done when the
-last line of flow.log says "Flow complete", FAIL when error.log is not empty,
-otherwise running. A run whose final/ views were saved but whose flow.log has
-no "Flow complete" line shows as ended. A run killed midway keeps looking like
-it is running; the AGE column (time since flow.log last changed) gives it away,
-and after 15 idle minutes the state turns to stalled?.
+States. A run is live when a LibreLane container is running it: the
+container's command names the run (--run-tag) or, for `make librelane`, the
+config. Then:
+
+  done      the last line of flow.log says "Flow complete"
+  running   a container is running it, whatever error.log says
+  FAIL      no container, and error.log has a real error
+  ended     no container, no real error, final/ views saved
+  stopped   no container and nothing of the above: the run was killed
+
+Some lines of error.log are not failures: the OpenRAM SRAM macros carry GDS
+layers that Magic and KLayout do not know ("Unknown layer/datatype", "placed
+on top of itself"), and LibreLane logs those as errors at every run with the
+macros. They are ignored. Without docker (or with no access to it), the state
+falls back to the files alone: FAIL on any error.log line, and stalled? for a
+run whose flow.log has been idle for 15 minutes.
 
 x asks for confirmation, then starts `make librelane-run/<config>` in the
 background, in its own session: the run goes on if this screen is closed. The
@@ -68,7 +78,52 @@ def last_line(path):
         return ""
 
 
-def run_state(config, total):
+# Lines LibreLane writes to error.log that do not fail the flow.
+BENIGN_ERR = ("Unknown layer/datatype", "placed on top of itself")
+
+
+def has_real_error(err):
+    try:
+        with open(err, errors="replace") as f:
+            return any(line.strip() and not any(b in line for b in BENIGN_ERR)
+                       for line in f)
+    except OSError:
+        return False
+
+
+def live_runs():
+    """Run tags and config paths of the running LibreLane containers, or
+    None when docker cannot be asked."""
+    try:
+        out = subprocess.run(
+            ["docker", "ps", "--no-trunc", "--format", "{{.Command}}"],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    tags, configs = set(), set()
+    for cmd in out.stdout.splitlines():
+        words = cmd.strip('"').split()
+        if not words or words[0] != "librelane":
+            continue
+        if "--run-tag" in words[:-1]:
+            tags.add(words[words.index("--run-tag") + 1])
+        for w in words:
+            if w.startswith("/work/") and w.endswith(".json"):
+                configs.add(w[len("/work/"):])
+    return tags, configs
+
+
+def is_live(config, run, live):
+    tags, configs = live
+    if os.path.basename(os.path.normpath(run)) in tags:
+        return True
+    cfg = os.path.abspath(config)
+    return any(cfg.endswith("/" + c) for c in configs)
+
+
+def run_state(config, total, live=None):
     run = latest_run(config)
     if run is None:
         return {"config": config, "run": None, "state": "not run", "n": 0,
@@ -76,17 +131,26 @@ def run_state(config, total):
     steps = step_dirs(run)
     flow = os.path.join(run, "flow.log")
     err = os.path.join(run, "error.log")
+    final = os.path.exists(os.path.join(run, "final", "metrics.json"))
+    age = time.time() - os.path.getmtime(flow) if os.path.exists(flow) else None
     if "Flow complete" in last_line(flow):
         state = "done"
-    elif os.path.exists(err) and os.path.getsize(err) > 0:
-        state = "FAIL"
-    elif os.path.exists(os.path.join(run, "final", "metrics.json")):
-        state = "ended"
-    else:
-        state = "running"
-    age = time.time() - os.path.getmtime(flow) if os.path.exists(flow) else None
-    if state == "running" and age is not None and age > STALE_S:
-        state = "stalled?"
+    elif live is not None:
+        if is_live(config, run, live):
+            state = "running"
+        elif has_real_error(err):
+            state = "FAIL"
+        else:
+            state = "ended" if final else "stopped"
+    else:   # no docker: the files alone
+        if os.path.exists(err) and os.path.getsize(err) > 0:
+            state = "FAIL"
+        elif final:
+            state = "ended"
+        elif age is not None and age > STALE_S:
+            state = "stalled?"
+        else:
+            state = "running"
     return {"config": config, "run": run, "state": state, "n": len(steps),
             "total": total, "step": steps[-1][1] if steps else "-", "age": age}
 
@@ -135,7 +199,7 @@ C_CONFIG, C_DONE, C_FAIL, C_RUN, C_STALE, C_NONE, C_STEPS, C_STEP, C_AGE, \
 
 STATE_COLOR = {"done": C_DONE, "ended": C_DONE, "FAIL": C_FAIL,
                "running": C_RUN, "starting": C_STEPS, "stalled?": C_STALE,
-               "not run": C_NONE}
+               "stopped": C_STALE, "not run": C_NONE}
 
 
 def init_colors():
@@ -252,7 +316,7 @@ def draw_list(scr, rows, nav, msg):
         put(scr, y, x, bar, curses.color_pair(C_BAR) | rev)
         put(scr, y, x + 11, f"{r['n']:3d}/{r['total']}", curses.color_pair(C_STEPS) | rev, 11)
         x += 22
-        age_attr = curses.color_pair(C_STALE) if r["state"] == "stalled?" else curses.A_DIM
+        age_attr = curses.color_pair(C_STALE) if r["state"] in ("stalled?", "stopped") else curses.A_DIM
         put(scr, y, x, human_age(r["age"]), age_attr | rev, 7)
         x += 7
         put(scr, y, x, r["step"], curses.color_pair(C_STEP) | rev)
@@ -333,7 +397,8 @@ def main(scr, configs, total):
     while True:
         now = time.time()
         if now - last_scan >= REFRESH_S:
-            rows = [run_state(c, total) for c in configs]
+            live = live_runs()
+            rows = [run_state(c, total, live) for c in configs]
             msg = apply_jobs(rows, jobs) or msg
             last_scan = now
         h, _ = scr.getmaxyx()
