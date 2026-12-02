@@ -63,12 +63,15 @@ module PRFRename #(
     logic [W-1:0] rf_rs1_valid, rf_rs2_valid;
     logic [31:0][TAG_W-1:0] committed_map;
 
-    // O slot k pega a tag livre seguinte às dos slots anteriores que alocam
+    // O slot k pega a tag livre seguinte às dos slots anteriores que alocam.
+    // Um slot que não aloca (sem destino, ou destino x0) recebe a tag 0: o
+    // load_pipe responde com wr_en = 1 e conta com dst_tag = 0 para que um
+    // load em x0 não escreva em ninguém.
     always_comb begin
         n_alloc = '0;
         for (int k = 0; k < W; k++) begin
             alloc_req[k] = slot_valid[k] && writes_rd[k] && rd[k] != 5'd0;
-            dst_tag[k]   = free_tags[n_alloc];
+            dst_tag[k]   = alloc_req[k] ? free_tags[n_alloc] : '0;
             if (alloc_req[k]) n_alloc = n_alloc + 1'b1;
         end
     end
