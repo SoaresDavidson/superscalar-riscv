@@ -2,21 +2,25 @@
 //
 //   fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu
 //                                                        -> rs_int -> (Branch Unit port)
-//                                                        -> rs_mem -> agu -> (Memory port)
+//                                                        -> rs_mem -> agu -> store_buffer, load_pipe
 //                                           -> retire_team (ROB) -> commit -> PRFRename
-//   alu / Branch Unit / agu / Memory -> completion -> PRFRename, RS wakeup, ROB
+//   alu / Branch Unit / agu / load_pipe -> completion -> PRFRename, RS wakeup, ROB
 //
-// Blocks that do not exist yet are ports of the core, so a testbench (or the
-// future RTL) plays them:
+// Memory (wiki Memory.md, decision 17): store_buffer, load_buffer and
+// load_pipe live here. Dispatch reserves their entries (sb_*/lb_*); the AGU
+// hands a store to the store buffer and a load to the load pipe; the ROB
+// commit (st_commit/ld_commit) frees them.
+//
+// What the core leaves as ports, for a testbench (or the future RTL):
 //   - instruction memory: synchronous, one read port per slot (fetch);
+//   - data memory: the data_mem ports (dmem_rd_* from load_pipe, dmem_wr_*
+//     from store_buffer). Like the instruction memory, it stays outside, so
+//     the synthesis can put an SRAM macro there (data_mem_sram);
 //   - Branch Unit: takes br_req from rs_int, answers on br_resp and drives
 //     the ROB redirect input;
-//   - Memory: takes the AGU response (address, tag, age; agu_is_load tells a
-//     load from a store) with its side fields (agu_store_data, agu_op,
-//     agu_lsq_idx, agu_color; wiki Memory.md, "Alocação no dispatch:
-//     interface") and answers loads on lsu_resp; st_commit/ld_commit tell it
-//     what the ROB committed. The store/load buffer reservation at dispatch
-//     is not wired yet: agu_lsq_idx and agu_color are 0 until it is.
+//   - mem_viol_valid/mem_viol_age: the load buffer's violation signal. The
+//     ROB has no violation flush yet (decision 17, open), so nothing in the
+//     core takes it; a testbench must treat it as a failure.
 //
 // Flush: the ROB flush is total (it empties the pipeline at commit). Every
 // block flushes on it. The FUs only know the selective flush by age, so the
@@ -51,21 +55,21 @@ module core
     input  fu_resp_t                br_resp,
     input  redirect_t               br_redirect,
 
-    // Memory
-    output logic                    agu_resp_valid,
-    output fu_resp_t                agu_resp,
-    output logic                    agu_is_load,
-    output xlen_t                   agu_store_data,  // store data (src2)
-    output exec_op_t                agu_op,          // access size, sign, direction
-    output lsq_idx_t                agu_lsq_idx,     // store/load buffer entry
-    output sb_ptr_t                 agu_color,       // load: last older store entry
-    input  logic                    lsu_resp_valid,
-    output logic                    lsu_resp_ready,
-    input  fu_resp_t                lsu_resp,
-    output logic [W-1:0]            st_commit,
-    output logic [W-1:0]            ld_commit,
-    input  logic                    lsu_ready,
-    output logic                    flush,   // total flush: drop loads in flight
+    // Data memory (data_mem ports)
+    output logic                    dmem_rd_valid,
+    input  logic                    dmem_rd_ready,
+    output xlen_t                   dmem_rd_addr,      // aligned to 8 bytes
+    input  logic                    dmem_rd_resp_valid,
+    input  xlen_t                   dmem_rd_resp_data,
+    output logic                    dmem_wr_valid,
+    input  logic                    dmem_wr_ready,
+    output xlen_t                   dmem_wr_addr,      // aligned to 8 bytes
+    output xlen_t                   dmem_wr_data,      // bytes already in place
+    output logic [7:0]              dmem_wr_strb,
+
+    // Memory order violation (no receiver yet, see the header)
+    output logic                    mem_viol_valid,
+    output age_t                    mem_viol_age,
 
     // Commit stream (observation)
     output logic [W-1:0]            commit_valid,
@@ -163,6 +167,58 @@ module core
   // ROB -> rename
   tag_t [W-1:0]                commit_old_tag;
 
+  // ROB -> fetch, Memory and every block
+  logic                        flush;      // total flush
+  logic [W-1:0]                st_commit, ld_commit;
+  logic                        lsu_ready;
+
+  // AGU -> Memory (side fields of the AGU response)
+  logic                        agu_resp_valid, agu_is_load;
+  fu_resp_t                    agu_resp;
+  xlen_t                       agu_store_data;
+  exec_op_t                    agu_op;
+  lsq_idx_t                    agu_lsq_idx;
+  sb_ptr_t                     agu_color;
+  logic                        lp_agu_ready;
+
+  // Dispatch <-> store buffer, load buffer
+  logic [SB_CNT_W-1:0]         sb_free;
+  sb_ptr_t                     sb_tail;
+  logic [W-1:0]                sb_alloc;
+  logic [LB_CNT_W-1:0]         lb_free;
+  lb_ptr_t                     lb_tail;
+  logic [W-1:0]                lb_alloc;
+
+  // load_pipe -> completion
+  logic                        lsu_resp_valid, lsu_resp_ready;
+  fu_resp_t                    lsu_resp;
+
+  // store buffer <-> load buffer, load pipe
+  logic                        sb_ret_valid;
+  sb_ptr_t                     sb_ret_idx;
+  xlen_t                       fw_addr, fw_data;
+  exec_op_t                    fw_op;
+  sb_ptr_t                     fw_color, fw_idx;
+  logic                        fw_match, fw_full;
+
+  // load pipe -> load buffer
+  logic                        ex_valid, ex_fw_match, ex_fw_full;
+  lsq_idx_t                    ex_idx;
+  xlen_t                       ex_addr;
+  exec_op_t                    ex_op;
+  sb_ptr_t                     ex_color, ex_fw_idx;
+  tag_t                        ex_dst_tag;
+  age_t                        ex_age;
+
+  // load buffer -> load pipe (reissue)
+  logic                        reissue_valid, reissue_ready;
+  lsq_idx_t                    reissue_idx;
+  xlen_t                       reissue_addr;
+  exec_op_t                    reissue_op;
+  sb_ptr_t                     reissue_color;
+  tag_t                        reissue_dst_tag;
+  age_t                        reissue_age;
+
   // ---------------------------------------------------------------------------
   // Front end
   // ---------------------------------------------------------------------------
@@ -223,11 +279,8 @@ module core
       .rob_free, .rob_age, .rob_alloc, .rob_entry, .rob_uop,
       .int_free, .int_wr, .int_entry,
       .mem_free, .mem_wr, .mem_entry,
-      // The store buffer and the load buffer do not exist in the core yet
-      // (the Memory is a port): they always have room and every reservation
-      // gets entry 0. Nothing reads the indices until the Memory is wired.
-      .sb_free  (SB_CNT_W'(SB_ENTRIES)), .sb_tail ('0), .sb_alloc (),
-      .lb_free  (LB_CNT_W'(LB_ENTRIES)), .lb_tail ('0), .lb_alloc ()
+      .sb_free, .sb_tail, .sb_alloc,
+      .lb_free, .lb_tail, .lb_alloc
   );
 
   PRFRename #(.XLEN(XLEN), .ENTRIES(PRF_ENTRIES), .W(W), .WB_N(WB_N), .READ_N(READ_N)) u_rename (
@@ -302,6 +355,12 @@ module core
       .resp       (alu_resp)
   );
 
+  // AGU response ready: a load waits for the load pipe; a store (and a load
+  // with an exception, which load_pipe takes with agu_ready = 1) only needs
+  // the completion, which is always ready.
+  logic agu_ready;
+  assign agu_ready = agu_resp_ready && (!agu_is_load || lp_agu_ready);
+
   agu u_agu (
       .clk, .reset, .flush, .flush_age ('0),
       .req_valid    (agu_rs_valid && !flush),
@@ -310,13 +369,88 @@ module core
       .req_lsq_idx  (agu_req_lsq_idx),
       .req_color    (agu_req_color),
       .resp_valid   (agu_resp_valid),
-      .resp_ready   (agu_resp_ready),
+      .resp_ready   (agu_ready),
       .resp         (agu_resp),
       .resp_is_load (agu_is_load),
       .resp_store_data (agu_store_data),
       .resp_op      (agu_op),
       .resp_lsq_idx (agu_lsq_idx),
       .resp_color   (agu_color)
+  );
+
+  // ---------------------------------------------------------------------------
+  // Memory. A store goes to the store buffer (and to the load buffer's
+  // violation check) in the cycle the AGU hands it over; it has no ready,
+  // the reservation at dispatch holds its place. Nothing is handed over in
+  // the flush cycle: the store's entry is being freed.
+  // ---------------------------------------------------------------------------
+  logic st_go, sx_go;
+  logic  agu_exc;
+  xlen_t agu_addr;
+  age_t  agu_age;
+  assign agu_exc  = agu_resp.exception;
+  assign agu_addr = agu_resp.result;
+  assign agu_age  = agu_resp.age;
+  assign st_go   = agu_resp_valid && agu_ready && !agu_is_load && !flush;
+  assign sx_go   = st_go && !agu_exc;
+
+  store_buffer #(.W(W)) u_store_buffer (
+      .clk, .reset, .flush,
+      .sb_alloc, .sb_free, .sb_tail,
+      .st_valid  (st_go),
+      .st_resp   (agu_resp),
+      .st_data   (agu_store_data),
+      .st_op     (agu_op),
+      .st_idx    (agu_lsq_idx),
+      .st_commit, .lsu_ready,
+      .wr_valid  (dmem_wr_valid),
+      .wr_ready  (dmem_wr_ready),
+      .wr_addr   (dmem_wr_addr),
+      .wr_data   (dmem_wr_data),
+      .wr_strb   (dmem_wr_strb),
+      .ret_valid (sb_ret_valid),
+      .ret_idx   (sb_ret_idx),
+      .fw_addr, .fw_op, .fw_color,
+      .fw_match, .fw_full, .fw_data, .fw_idx,
+      .sb_empty  ()     // fence: decision 9, open
+  );
+
+  load_pipe u_load_pipe (
+      .clk, .reset, .flush,
+      .agu_valid   (agu_resp_valid && agu_is_load),
+      .agu_ready   (lp_agu_ready),
+      .agu_resp, .agu_op, .agu_lsq_idx, .agu_color,
+      .reissue_valid, .reissue_ready, .reissue_idx, .reissue_addr,
+      .reissue_op, .reissue_color, .reissue_dst_tag, .reissue_age,
+      .fw_addr, .fw_op, .fw_color,
+      .fw_match, .fw_full, .fw_data, .fw_idx,
+      .ex_valid, .ex_idx, .ex_addr, .ex_op, .ex_color, .ex_dst_tag, .ex_age,
+      .ex_fw_match, .ex_fw_full, .ex_fw_idx,
+      .rd_valid      (dmem_rd_valid),
+      .rd_ready      (dmem_rd_ready),
+      .rd_addr       (dmem_rd_addr),
+      .rd_resp_valid (dmem_rd_resp_valid),
+      .rd_resp_data  (dmem_rd_resp_data),
+      .lsu_resp_valid, .lsu_resp_ready, .lsu_resp
+  );
+
+  load_buffer #(.W(W)) u_load_buffer (
+      .clk, .reset, .flush,
+      .lb_alloc, .lb_free, .lb_tail,
+      .ex_valid, .ex_idx, .ex_addr, .ex_op, .ex_color, .ex_dst_tag, .ex_age,
+      .ex_fw_match, .ex_fw_full, .ex_fw_idx,
+      .ex_done   (),    // load_pipe takes the same decision from the search
+      .ret_valid (sb_ret_valid),
+      .ret_idx   (sb_ret_idx),
+      .reissue_valid, .reissue_ready, .reissue_idx, .reissue_addr,
+      .reissue_op, .reissue_color, .reissue_dst_tag, .reissue_age,
+      .sx_valid  (sx_go),
+      .sx_addr   (agu_addr),
+      .sx_op     (agu_op),
+      .sx_age    (agu_age),
+      .viol_valid (mem_viol_valid),
+      .viol_age   (mem_viol_age),
+      .ld_commit
   );
 
   // ---------------------------------------------------------------------------

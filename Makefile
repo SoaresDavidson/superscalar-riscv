@@ -31,6 +31,7 @@ TESTS := $(UNIT_TESTS) $(INTEGRATION_TESTS) $(ISA_TESTS)
 vpath %_tb.sv $(addprefix tb/,$(SUITES))
 
 # Parameter sets a testbench must pass; a test without an entry runs once.
+# A set with several parameters joins them with commas: DEEP2=0,MEM_LAT=5.
 # No PARAMS_register_rename: there is no `register_rename` test. The rename
 # tests are PRFRename and PRFRenameBundle, and they take no parameter sets --
 # PRFRename_tb fixes W = 1 and PRFRenameBundle_tb fixes W = 3, WB_N = 2.
@@ -38,7 +39,7 @@ PARAMS_decode := WIDTH=1 WIDTH=2 WIDTH=3 WIDTH=4
 PARAMS_PipeFifo := DEPTH=1 DEPTH=2 DEPTH=3 DEPTH=4 DEPTH=8
 PARAMS_retire_team := DEEP2=0 DEEP2=1
 PARAMS_backend := DEEP2=0 DEEP2=1
-PARAMS_core := DEEP2=0 DEEP2=1
+PARAMS_core := $(foreach d,0 1,$(foreach l,1 5 50,DEEP2=$(d),MEM_LAT=$(l)))
 PARAMS_core_isa := DEEP2=0 DEEP2=1
 PARAMS_fetch := WIDTH=1 WIDTH=2 WIDTH=3 WIDTH=4
 PARAMS_data_mem := MODE=0 MODE=1 MODE=2
@@ -76,7 +77,7 @@ test-isa: $(ISA_TESTS)
 
 $(TESTS): %: %_tb.sv $(RTL) | $(BUILD)
 	@set -e; for p in $(or $(PARAMS_$@),none); do \
-	  flag=$$( [ $$p = none ] || echo "-P$@_tb.$$p" ); \
+	  flag=$$( [ $$p = none ] || echo "$$p" | tr ',' '\n' | sed 's/^/-P$@_tb./' | tr '\n' ' ' ); \
 	  iverilog -g2012 -Wall -I rtl -s $@_tb $$flag -o $(BUILD)/$@.vvp $(RTL) $<; \
 	  out=$$(vvp -n $(BUILD)/$@.vvp 2>&1) || true; echo "$$out"; \
 	  echo "$$out" | grep -q PASS || { echo "$@ ($$p) FAIL"; exit 1; }; \

@@ -3,6 +3,7 @@
   "VERILOG_FILES": [
     "dir::../execute/execute_pkg.sv",
     "dir::../dispatch/dispatch_pkg.sv",
+    "dir::../memory/memory_pkg.sv",
     "dir::../fetch/fetch.sv",
     "dir::../buffer/PipeFifo.sv",
     "dir::../decode/decode.sv",
@@ -13,6 +14,9 @@
     "dir::../execute/alu.sv",
     "dir::../execute/agu.sv",
     "dir::../completion/completion.sv",
+    "dir::../memory/store_buffer.sv",
+    "dir::../memory/load_buffer.sv",
+    "dir::../memory/load_pipe.sv",
     "dir::../retire/retire_base.v",
     "dir::../retire/retire_commit_act.v",
     "dir::../retire/retire_commit_sel.v",

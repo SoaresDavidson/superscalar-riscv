@@ -42,8 +42,8 @@ Uma fonte por FU, cada uma com o handshake do projeto. Todas as respostas são
 | `agu_resp_valid`, `agu_resp` | entrada | `resp_valid`, `resp` da `agu` | resposta da AGU |
 | `agu_resp_ready` | saída | `resp_ready` da `agu` | sempre 1 |
 | `agu_is_load` | entrada | `resp_is_load` da `agu` | a resposta da AGU é de um load; vale com `agu_resp_valid` |
-| `lsu_resp_valid`, `lsu_resp` | entrada | Memory (a fazer) | dado do load, já estendido |
-| `lsu_resp_ready` | saída | Memory | sempre 1 |
+| `lsu_resp_valid`, `lsu_resp` | entrada | `load_pipe` | dado do load, já estendido |
+| `lsu_resp_ready` | saída | `load_pipe` | sempre 1 |
 
 ### Write-back (`PRFRename` e estações de reserva)
 
@@ -108,8 +108,8 @@ fazem isso com `flush_age`.
 Ver `docs/completion/Completion.md`, "Pontos em aberto". As que mudam esta
 interface ou a ligação:
 
-- **Porta do Memory** (item 6): `lsu_*` supõe a mesma `fu_resp_t`, como no
-  modelo do `backend_tb`. O Memory não tem especificação.
+- **Porta do Memory** (item 6): resolvida. O `load_pipe` responde em `lsu_*`
+  com a mesma `fu_resp_t` (wiki `Memory.md`, "Caminho do load").
 - **Regra de write-back** (item 8): a do `rtl/issue/README.md` é
   `resp_valid && wr_en`; a desta interface também bloqueia tag 0, exceção e
   flush. O resultado é o mesmo em toda execução correta.

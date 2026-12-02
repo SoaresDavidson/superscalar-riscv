@@ -13,9 +13,9 @@
 //   - instruction memory: synchronous, one read port per slot. Program at
 //     RESET_PC, every other word a NOP (ADDI x0, x0, 0). mtvec (0) also holds
 //     NOPs: after a trap nothing visible may commit.
-//   - Memory: loads answer LSU_LAT cycles after the AGU, read from a byte
-//     array, with the access size from the AGU's agu_op. Stores never reach
-//     the array: the model does not keep a store queue yet.
+//   - data memory: a data_mem (rtl/memory/data_mem.sv) with read latency
+//     MEM_LAT on the core's dmem_* ports, loaded from ref_mem before each
+//     program. The Memory itself (store and load buffers, load pipe) is RTL.
 //   - Branch Unit: absent (br_req_ready = 0), as the core expects without one.
 //
 // Per program, the checks are: the register commit stream (rd and value, in
@@ -30,7 +30,7 @@
 // the core goes after the trap (handler or halt) is not checked.
 module core_isa_tb #(
     parameter bit DEEP2   = 1'b0,
-    parameter int LSU_LAT = 4
+    parameter int MEM_LAT = 1     // data memory read latency, >= 1
 );
   import execute_pkg::*;
   import dispatch_pkg::*;
@@ -62,13 +62,13 @@ module core_isa_tb #(
   logic      br_req_valid, br_resp_ready;
   fu_req_t   br_req;
 
-  logic      agu_resp_valid, agu_is_load;
-  fu_resp_t  agu_resp;
-  exec_op_t  agu_op;
-  logic      lsu_valid, lsu_resp_ready;
-  fu_resp_t  lsu_resp;
-  logic [W-1:0] st_commit, ld_commit;
-  logic      flush;
+  logic       dmem_rd_valid, dmem_rd_ready, dmem_rd_resp_valid;
+  xlen_t      dmem_rd_addr, dmem_rd_resp_data;
+  logic       dmem_wr_valid, dmem_wr_ready;
+  xlen_t      dmem_wr_addr, dmem_wr_data;
+  logic [7:0] dmem_wr_strb;
+  logic       mem_viol_valid;
+  age_t       mem_viol_age;
 
   logic [W-1:0] commit_valid;
   reg_t [W-1:0] commit_rd;
@@ -81,12 +81,28 @@ module core_isa_tb #(
       .br_req_valid, .br_req_ready (1'b0), .br_req,
       .br_resp_valid (1'b0), .br_resp_ready, .br_resp ('0),
       .br_redirect   ('0),
-      .agu_resp_valid, .agu_resp, .agu_is_load,
-      .agu_store_data (), .agu_op, .agu_lsq_idx (), .agu_color (),
-      .lsu_resp_valid (lsu_valid), .lsu_resp_ready, .lsu_resp,
-      .st_commit, .ld_commit, .lsu_ready (1'b1),
-      .flush,
+      .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
+      .dmem_rd_resp_valid, .dmem_rd_resp_data,
+      .dmem_wr_valid, .dmem_wr_ready, .dmem_wr_addr, .dmem_wr_data, .dmem_wr_strb,
+      .mem_viol_valid, .mem_viol_age,
       .commit_valid, .commit_rd, .commit_tag, .rob_empty
+  );
+
+  // DMEM_DW doublewords hold the DMEM_N bytes from DBASE: data_mem uses only
+  // the index bits that fit, so DBASE maps to row 0.
+  localparam int DMEM_DW = 512;
+  data_mem #(.LAT(MEM_LAT), .DEPTH(DMEM_DW)) u_dmem (
+      .clk, .reset,
+      .rd_valid      (dmem_rd_valid),
+      .rd_ready      (dmem_rd_ready),
+      .rd_addr       (dmem_rd_addr),
+      .rd_resp_valid (dmem_rd_resp_valid),
+      .rd_resp_data  (dmem_rd_resp_data),
+      .wr_valid      (dmem_wr_valid),
+      .wr_ready      (dmem_wr_ready),
+      .wr_addr       (dmem_wr_addr),
+      .wr_data       (dmem_wr_data),
+      .wr_strb       (dmem_wr_strb)
   );
 
   // ---------------------------------------------------------------------------
@@ -99,11 +115,26 @@ module core_isa_tb #(
   end
 
   // ---------------------------------------------------------------------------
-  // Data memories: ref_mem belongs to the reference model, dut_mem to the
-  // core's Memory model. Same initial contents.
+  // Data memory: ref_mem belongs to the reference model; the core's is
+  // u_dmem, loaded with the same bytes before each program.
   // ---------------------------------------------------------------------------
   logic [7:0] ref_mem [DMEM_N];
-  logic [7:0] dut_mem [DMEM_N];
+
+  function automatic logic [7:0] dut_byte(int k);
+    xlen_t w;
+    w = u_dmem.mem[k / 8];
+    return w[8 * (k % 8) +: 8];
+  endfunction
+
+  task automatic dut_load();
+    xlen_t w;
+    for (int d = 0; d < DMEM_DW; d++) begin
+      w = '0;
+      for (int b = 0; b < 8; b++)
+        if (8 * d + b < DMEM_N) w[8*b +: 8] = ref_mem[8 * d + b];
+      u_dmem.mem[d] = w;
+    end
+  endtask
 
   function automatic logic in_dmem(xlen_t a, int size);
     return a >= DBASE && a + xlen_t'(size) <= DBASE + xlen_t'(DMEM_N);
@@ -133,68 +164,6 @@ module core_isa_tb #(
     base = int'(a - DBASE);
     for (int b = 0; b < size; b++) ref_mem[base + b] = d[8*b +: 8];
   endtask
-
-  // Wrong-path loads may compute any address: outside the array they read 0.
-  function automatic xlen_t dut_rd(xlen_t a, int size, logic uns);
-    xlen_t raw;
-    int    base;
-    raw = '0;
-    if (in_dmem(a, size)) begin
-      base = int'(a - DBASE);
-      for (int b = 0; b < size; b++) raw[8*b +: 8] = dut_mem[base + b];
-    end
-    return extend(raw, size, uns);
-  endfunction
-
-  function automatic int op_size(exec_op_t op);
-    case (op)
-      AGU_LB, AGU_LBU, AGU_SB: return 1;
-      AGU_LH, AGU_LHU, AGU_SH: return 2;
-      AGU_LW, AGU_LWU, AGU_SW: return 4;
-      default:                 return 8;
-    endcase
-  endfunction
-
-  function automatic logic op_uns(exec_op_t op);
-    return op == AGU_LBU || op == AGU_LHU || op == AGU_LWU;
-  endfunction
-
-  // ---------------------------------------------------------------------------
-  // Memory (LSU) model: loads only. Stores reach the AGU and commit, but the
-  // model has no store queue, so dut_mem never changes.
-  // ---------------------------------------------------------------------------
-  localparam int QN = 16;
-  fu_resp_t q_resp [QN];
-  int       q_due  [QN];
-  int       q_head, q_tail;
-
-  always @(posedge clk) begin
-    if (reset) begin
-      q_head <= 0; q_tail <= 0;
-      lsu_valid <= 1'b0; lsu_resp <= '0;
-    end else if (flush) begin
-      q_head    <= q_tail;               // drop every load in flight
-      lsu_valid <= 1'b0;
-    end else begin
-      if (agu_resp_valid && agu_is_load && !agu_resp.exception) begin
-        fu_resp_t r;
-        exec_op_t op;
-        r  = agu_resp;
-        op = agu_op;
-        r.result = dut_rd(agu_resp.result, op_size(op), op_uns(op));
-        q_resp[q_tail % QN] <= r;
-        q_due[q_tail % QN]  <= cyc + LSU_LAT;
-        q_tail <= q_tail + 1;
-      end
-      if (q_head != q_tail && q_due[q_head % QN] <= cyc) begin
-        lsu_valid <= 1'b1;
-        lsu_resp  <= q_resp[q_head % QN];
-        q_head    <= q_head + 1;
-      end else begin
-        lsu_valid <= 1'b0;
-      end
-    end
-  end
 
   // ---------------------------------------------------------------------------
   // Encoders (RV64I)
@@ -579,9 +548,14 @@ module core_isa_tb #(
           else
             n_commit_rd++;
         end
-        if (st_commit[k]) begin n_commit_st++; last_evt = cyc; end
-        if (ld_commit[k]) begin n_commit_ld++; last_evt = cyc; end
+        if (u_core.st_commit[k]) begin n_commit_st++; last_evt = cyc; end
+        if (u_core.ld_commit[k]) begin n_commit_ld++; last_evt = cyc; end
       end
+      // The core has no flush for a memory order violation yet (decision 17,
+      // open): the load that read too early keeps its stale value.
+      if (mem_viol_valid)
+        fail($sformatf("violação de ordem de memória (idade do store %0d): o core ainda não se recupera dela",
+                       mem_viol_age));
     end
   end
 
@@ -603,15 +577,14 @@ module core_isa_tb #(
 
     for (int k = 0; k < IMEM_N; k++) imem[k] = NOP;
     for (int k = 0; k < nprog; k++) imem[int'(RESET_PC >> 2) + k] = prog[k];
-    for (int k = 0; k < DMEM_N; k++) begin
+    for (int k = 0; k < DMEM_N; k++)
       ref_mem[k] = 8'(k * 29 + 8'h83);      // mixes bytes with bit 7 set and clear
-      dut_mem[k] = ref_mem[k];
-    end
     reference();
 
     running = 1'b0;
     reset   = 1'b1;
     repeat (3) @(posedge clk);
+    dut_load();
     for (int k = 0; k < PRF_ENTRIES; k++) val_by_tag[k] = 'x;
     n_commit_rd = 0; n_commit_st = 0; n_commit_ld = 0;
     failed = 1'b0; fail_msg = "";
@@ -652,10 +625,10 @@ module core_isa_tb #(
       int bad, n_bad;
       bad = -1; n_bad = 0;
       for (int k = DMEM_N - 1; k >= 0; k--)     // no break: the lowest address wins
-        if (dut_mem[k] !== ref_mem[k]) begin bad = k; n_bad++; end
+        if (dut_byte(k) !== ref_mem[k]) begin bad = k; n_bad++; end
       if (bad >= 0)
         fail($sformatf("memória de dados difere em %0d bytes; primeiro: %h = %h, esperado %h",
-                       n_bad, DBASE + xlen_t'(bad), dut_mem[bad], ref_mem[bad]));
+                       n_bad, DBASE + xlen_t'(bad), dut_byte(bad), ref_mem[bad]));
     end
 
     res_name[t] = tname;
@@ -1066,7 +1039,7 @@ module core_isa_tb #(
     int n_ok, n_insn, cyc_start;
     $display("");
     $display("%s", BAR);
-    $display(" Testbench core_isa  -  DEEP2 = %0d, LSU_LAT = %0d, W = %0d", DEEP2, LSU_LAT, W);
+    $display(" Testbench core_isa  -  DEEP2 = %0d, MEM_LAT = %0d, W = %0d", DEEP2, MEM_LAT, W);
     $display("%s", BAR);
     $display("    programas: %0d, cada um a partir do reset", NT);
     $display("    travado depois de %0d ciclos sem commit; espera final de %0d ciclos", IDLE_MAX, DRAIN);

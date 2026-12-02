@@ -2,9 +2,9 @@
 
 Blocos do Memory (decisão 17; especificação na wiki, `Memory.md`): o
 `store_buffer`, o `load_buffer`, o caminho do load (`load_pipe`) e a memória
-de dados (`data_mem`, e `data_mem_sram` para a síntese). O `core` ainda não
-instancia nenhum deles (card de memória 8): o Memory continua sendo uma porta
-do `core`, que os testbenches imitam.
+de dados (`data_mem`, e `data_mem_sram` para a síntese). O `core` instancia
+o `store_buffer`, o `load_buffer` e o `load_pipe`; a memória de dados fica
+fora, nas portas `dmem_*` do `core` (`rtl/core/README.md`).
 
 ## `memory_pkg`
 
@@ -109,7 +109,8 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.
 - `viol_valid` ainda não tem quem o receba: o flush de violação do
-  `retire_team` segue em aberto (decisão 17).
+  `retire_team` segue em aberto (decisão 17). O `core` o expõe na porta
+  `mem_viol_valid`.
 - No flush, todas as entradas sem commit voltam a *livre*, e o `tail` vai para
   o `head` (depois do `ld_commit` do mesmo ciclo).
 
@@ -190,8 +191,8 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 - Uma resposta da memória que chega com `lsu_resp_ready = 0` fica guardada em
   E2.
 - `lsu_resp` leva o dado já estendido, o `dst_tag`, o `age`, `wr_en = 1` e
-  nenhuma exceção. Um load para `x0` tem `dst_tag = 0`, que o `completion`
-  nunca escreve.
+  nenhuma exceção. Um load para `x0` tem `dst_tag = 0` (o `PRFRename` dá a
+  tag 0 a todo slot que não aloca), que o `completion` nunca escreve.
 - No flush, nada é aceito e E2 esvazia. A resposta de uma leitura já aceita é
   descartada pelo bit `drop`, e nenhuma leitura nova sai enquanto ela não
   chega.
