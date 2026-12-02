@@ -146,18 +146,22 @@ function automatic rob_entry_t make_rob_entry(
   // Stores and loads in the slots before k: the slots reserve in program
   // order, so slot k's entry is the tail plus these counts (Dispatch.md,
   // "Índice no store buffer e no load buffer").
-  int unsigned st_before [W];
-  int unsigned ld_before [W];
+  // logic, not int: a module-scope 2-state variable carries init = 0 into
+  // synthesis, and Yosys aborts when that bit is merged with a constant (core
+  // ties lb_tail/sb_tail to 0).
+  localparam int CNT_W = $clog2(W + 1);   // a count of slots: 0..W
+  logic [CNT_W-1:0] st_before [W];
+  logic [CNT_W-1:0] ld_before [W];
 
   always_comb begin
     int unsigned ns, nl;
     ns = 0;
     nl = 0;
     for (int k = 0; k < W; k++) begin
-      st_before[k] = ns;
-      ld_before[k] = nl;
-      ns = ns + is_st[k];
-      nl = nl + is_ld[k];
+      st_before[k] = CNT_W'(ns);
+      ld_before[k] = CNT_W'(nl);
+      ns = ns + int'(is_st[k]);
+      nl = nl + int'(is_ld[k]);
     end
   end
 
@@ -178,9 +182,9 @@ function automatic rob_entry_t make_rob_entry(
     // store buffer position).
     sb_ptr_t  sb_pos;
     lsq_idx_t lsq;
-    assign sb_pos = sb_ptr_add(sb_tail, st_before[k]);
+    assign sb_pos = sb_ptr_add(sb_tail, int'(st_before[k]));
     assign lsq    = is_st[k] ? lsq_idx_t'(sb_pos)
-                             : lsq_idx_t'(lb_ptr_add(lb_tail, ld_before[k]));
+                             : lsq_idx_t'(lb_ptr_add(lb_tail, int'(ld_before[k])));
 
     assign ren_rs1[k]       = u.rs1_valid? u.rs1 : '0;  
     assign ren_rs2[k]       = u.rs2_valid? u.rs2 : '0;   
@@ -207,7 +211,6 @@ function automatic rob_entry_t make_rob_entry(
   // ---------------------------------------------------------------------------
   // Counts (Dispatch.md, "Condição de aceite")
   // ---------------------------------------------------------------------------
-  localparam int CNT_W = $clog2(W + 1);
   logic [CNT_W-1:0] n_rob, n_int, n_mem, n_st, n_ld;
 
   always_comb begin
