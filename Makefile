@@ -50,8 +50,8 @@ T ?= $(UNIT_TESTS) $(INTEGRATION_TESTS)
 # needs only docker and a Ciel PDK folder. LIBRELANE_CONFIG picks the block's
 # config, relative to the repository root. Without it, the target runs the
 # LibreLane `spm` example in build/spm: a check that the flow and the PDK work.
-# The core top (rtl/core) has no config yet: Branch Unit and Memory are still
-# ports, not RTL.
+# The core top (rtl/core/config.json) flattens every block it instantiates;
+# Branch Unit, Memory and instruction memory are still I/O pins of the die.
 LIBRELANE_IMAGE  := superscalar-riscv-librelane
 LIBRELANE_CONFIG ?=
 PDK_ROOT   ?= $(HOME)/.ciel
