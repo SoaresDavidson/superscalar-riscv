@@ -11,7 +11,8 @@ itself. Keys (vim style):
   Ctrl-d / Ctrl-u half a page         Ctrl-d / Ctrl-u half a page
   Enter / l       logs of the run     Enter / l       open the log in less
   x               run the config      f               follow the log (less +F)
-  r               refresh now         h / Esc / q     back
+  s               stop the run        h / Esc / q     back
+  r               refresh now
   q               quit
 
 States. A run is live when a LibreLane container is running it: the
@@ -34,6 +35,10 @@ run whose flow.log has been idle for 15 minutes.
 x asks for confirmation, then starts `make librelane-run/<config>` in the
 background, in its own session: the run goes on if this screen is closed. The
 config shows as starting until LibreLane creates its run folder.
+
+s asks for confirmation, then runs `docker stop` on the containers running the
+selected config. The run keeps the step folders it finished and shows as
+stopped.
 """
 
 import argparse
@@ -92,35 +97,43 @@ def has_real_error(err):
 
 
 def live_runs():
-    """Run tags and config paths of the running LibreLane containers, or
-    None when docker cannot be asked."""
+    """Run tags and config paths of the running LibreLane containers, each
+    mapped to the IDs of the containers, or None when docker cannot be asked."""
     try:
         out = subprocess.run(
-            ["docker", "ps", "--no-trunc", "--format", "{{.Command}}"],
+            ["docker", "ps", "--no-trunc", "--format", "{{.ID}} {{.Command}}"],
             capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
-    tags, configs = set(), set()
-    for cmd in out.stdout.splitlines():
+    tags, configs = {}, {}
+    for line in out.stdout.splitlines():
+        cid, _, cmd = line.partition(" ")
         words = cmd.strip('"').split()
         if not words or words[0] != "librelane":
             continue
         if "--run-tag" in words[:-1]:
-            tags.add(words[words.index("--run-tag") + 1])
+            tags.setdefault(words[words.index("--run-tag") + 1], set()).add(cid)
         for w in words:
             if w.startswith("/work/") and w.endswith(".json"):
-                configs.add(w[len("/work/"):])
+                configs.setdefault(w[len("/work/"):], set()).add(cid)
     return tags, configs
 
 
-def is_live(config, run, live):
+def live_containers(config, run, live):
+    """IDs of the containers running this config's latest run."""
     tags, configs = live
-    if os.path.basename(os.path.normpath(run)) in tags:
-        return True
+    ids = set(tags.get(os.path.basename(os.path.normpath(run)), ()))
     cfg = os.path.abspath(config)
-    return any(cfg.endswith("/" + c) for c in configs)
+    for c, cids in configs.items():
+        if cfg.endswith("/" + c):
+            ids |= cids
+    return ids
+
+
+def is_live(config, run, live):
+    return bool(live_containers(config, run, live))
 
 
 def run_state(config, total, live=None):
@@ -320,7 +333,7 @@ def draw_list(scr, rows, nav, msg):
         put(scr, y, x, human_age(r["age"]), age_attr | rev, 7)
         x += 7
         put(scr, y, x, r["step"], curses.color_pair(C_STEP) | rev)
-    help_ = "j/k move  gg/G ends  C-d/C-u page  Enter/l logs  x run  r refresh  q quit"
+    help_ = "j/k move  gg/G ends  C-d/C-u page  Enter/l logs  x run  s stop  r refresh  q quit"
     put(scr, h - 1, 0, msg or help_, curses.A_DIM)
     scr.refresh()
 
@@ -367,6 +380,15 @@ def start_run(config):
         stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def stop_run(ids):
+    """docker stop, detached: it can take seconds and must not freeze the
+    screen."""
+    return subprocess.Popen(
+        ["docker", "stop", *sorted(ids)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def apply_jobs(rows, jobs):
     """Marks the configs started here; reports the ones whose make ended."""
     done = []
@@ -393,7 +415,7 @@ def main(scr, configs, total):
     view, cur = "list", None
     rows, last_scan, msg = [], 0.0, ""
     jobs = {}          # config -> (make process, start time)
-    confirm = None     # config waiting for y/n before it runs
+    confirm = None     # (action, config, container IDs) waiting for y/n
     while True:
         now = time.time()
         if now - last_scan >= REFRESH_S:
@@ -414,9 +436,14 @@ def main(scr, configs, total):
             continue
         msg = ""
         if confirm is not None:
+            action, config, ids = confirm
             if ch in (ord("y"), ord("Y")):
-                jobs[confirm] = (start_run(confirm), time.time())
-                msg = f"started {confirm}"
+                if action == "run":
+                    jobs[config] = (start_run(config), time.time())
+                    msg = f"started {config}"
+                else:
+                    stop_run(ids)
+                    msg = f"stopping {config}"
                 last_scan = 0.0
             else:
                 msg = "cancelled"
@@ -426,9 +453,22 @@ def main(scr, configs, total):
             if ch == ord("x") and rows:
                 row = rows[list_nav.sel]
                 busy = row["state"] in ("running", "starting")
-                confirm = row["config"]
-                msg = (f"{confirm} looks busy ({row['state']}); run it again anyway? [y/N]"
-                       if busy else f"run {confirm}? [y/N]")
+                confirm = ("run", row["config"], None)
+                msg = (f"{row['config']} looks busy ({row['state']}); run it again anyway? [y/N]"
+                       if busy else f"run {row['config']}? [y/N]")
+                continue
+            if ch == ord("s") and rows:
+                row = rows[list_nav.sel]
+                live = live_runs()
+                ids = (live_containers(row["config"], row["run"], live)
+                       if live is not None and row["run"] else set())
+                if live is None:
+                    msg = "docker is not reachable: cannot stop"
+                elif not ids:
+                    msg = f"{row['config']} has no running container"
+                else:
+                    confirm = ("stop", row["config"], ids)
+                    msg = f"stop {row['config']} ({len(ids)} container)? [y/N]"
                 continue
             if ch == ord("q"):
                 return
