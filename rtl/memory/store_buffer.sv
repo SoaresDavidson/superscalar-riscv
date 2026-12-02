@@ -35,7 +35,7 @@ module store_buffer
     output logic [SB_CNT_W-1:0] sb_free,
     output sb_ptr_t             sb_tail,
 
-    // Store AGU
+    // AGU, with a store
     input  logic                st_valid,
     input  fu_resp_t            st_resp,   // address in result; exception
     input  xlen_t               st_data,
@@ -220,7 +220,7 @@ module store_buffer
             ent_state[i] <= S_FREE;
         tail <= commit_ptr_next;
       end else begin
-        // Execution: the store AGU fills its reserved entry.
+        // Execution: the AGU fills the store's reserved entry.
         if (st_valid && !st_exc) begin
           ent_state[sb_ptr_idx(sb_ptr_t'(st_idx))]     <= S_FIN;
           ent_addr[sb_ptr_idx(sb_ptr_t'(st_idx))] <= st_addr;

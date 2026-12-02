@@ -29,7 +29,7 @@ module load_buffer
     output logic    [LB_CNT_W-1:0] lb_free,
     output lb_ptr_t                lb_tail,
 
-    // Load execution (from the load AGU or a reissue), with the store
+    // Load execution (from the AGU or a reissue), with the store
     // buffer search answer for it
     input  logic     ex_valid,
     input  lsq_idx_t ex_idx,
@@ -57,7 +57,7 @@ module load_buffer
     output tag_t     reissue_dst_tag,
     output age_t     reissue_age,
 
-    // Store execution (from the store AGU) and the violation it may cause
+    // Store execution (from the AGU) and the violation it may cause
     input  logic     sx_valid,
     input  xlen_t    sx_addr,
     input  exec_op_t sx_op,

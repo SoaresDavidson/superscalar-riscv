@@ -1,5 +1,5 @@
 // Load path (wiki decision 17; spec: wiki Memory.md, "Caminho do load:
-// load_pipe"). Takes one load per cycle, from the load AGU or reissued by the
+// load_pipe"). Takes one load per cycle, from the AGU or reissued by the
 // load buffer, searches the store buffer, reads the data memory, builds the
 // result and answers the completion on lsu_resp.
 //
@@ -28,7 +28,7 @@ module load_pipe
     input  logic     reset,
     input  logic     flush,
 
-    // Load AGU
+    // AGU, with a load
     input  logic     agu_valid,
     output logic     agu_ready,
     input  fu_resp_t agu_resp,       // address in result; dst_tag, age, exception

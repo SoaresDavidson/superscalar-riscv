@@ -39,7 +39,7 @@ ponteiros contam o índice módulo 12 e têm um bit de volta (`sb_ptr_add`,
 |---|---|
 | Controle | `clk`, `reset`, `flush` |
 | Dispatch | `sb_alloc[W]` (entrada); `sb_free`, `sb_tail` (saída) |
-| AGU de store | `st_valid`, `st_resp`, `st_data`, `st_op`, `st_idx` (entrada) |
+| AGU (store) | `st_valid`, `st_resp`, `st_data`, `st_op`, `st_idx` (entrada) |
 | ROB | `st_commit[W]` (entrada); `lsu_ready` (saída, sempre 1) |
 | Memória de dados | `wr_valid`, `wr_addr`, `wr_data`, `wr_strb` (saída); `wr_ready` (entrada) |
 | Load buffer | `ret_valid`, `ret_idx` (saída): o store que saiu no ciclo |
@@ -48,7 +48,7 @@ ponteiros contam o índice módulo 12 e têm um bit de volta (`sb_ptr_add`,
 
 ### Garantias
 
-- A AGU de store nunca espera: a reserva no Dispatch garante o lugar.
+- A AGU nunca espera pelo store buffer: a reserva no Dispatch garante o lugar.
 - Uma resposta com exceção não preenche a entrada; ela fica *reservada*, não
   aparece na busca e é liberada pelo flush do trap.
 - O commit só move o ponteiro `commit_ptr`; a escrita na memória sai do `head`, uma
@@ -168,7 +168,7 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 | Grupo | Portas |
 |---|---|
 | Controle | `clk`, `reset`, `flush` |
-| AGU de load | `agu_valid`, `agu_resp`, `agu_op`, `agu_lsq_idx`, `agu_color` (entrada); `agu_ready` (saída) |
+| AGU (load) | `agu_valid`, `agu_resp`, `agu_op`, `agu_lsq_idx`, `agu_color` (entrada); `agu_ready` (saída) |
 | Reemissão | `reissue_valid`, `reissue_idx`, `reissue_addr`, `reissue_op`, `reissue_color`, `reissue_dst_tag`, `reissue_age` (entrada); `reissue_ready` (saída) |
 | Busca no store buffer | `fw_addr`, `fw_op`, `fw_color` (saída); `fw_match`, `fw_full`, `fw_data`, `fw_idx` (entrada) |
 | Load buffer | `ex_valid`, `ex_idx`, `ex_addr`, `ex_op`, `ex_color`, `ex_dst_tag`, `ex_age`, `ex_fw_match`, `ex_fw_full`, `ex_fw_idx` (saída) |

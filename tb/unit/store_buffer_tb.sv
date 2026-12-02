@@ -6,7 +6,7 @@
 //
 // The testbench plays four neighbours:
 //   Dispatch     : drives sb_alloc.
-//   Store AGU    : drives st_valid / st_resp / st_data / st_op / st_idx.
+//   AGU (store)  : drives st_valid / st_resp / st_data / st_op / st_idx.
 //   ROB          : drives st_commit.
 //   Data memory  : drives wr_ready (1 unless a case says so).
 // and the load side of the forwarding search (fw_addr, fw_op, fw_color).

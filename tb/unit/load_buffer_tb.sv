@@ -9,7 +9,7 @@
 //   Load pipeline  : drives the execution port (ex_*), with the store buffer
 //                    search result, and takes reissued loads (reissue_ready).
 //   Store buffer   : drives ret_valid / ret_idx (a store left).
-//   Store AGU      : drives sx_* (a store executed).
+//   AGU (store)    : drives sx_* (a store executed).
 //   ROB            : drives ld_commit.
 //
 // Cases:

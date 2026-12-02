@@ -5,7 +5,7 @@
 // check the outputs of the current cycle, tick() to cross an edge.
 //
 // The testbench plays the neighbours of the load_pipe:
-//   Load AGU      : agu_valid / agu_resp / agu_op / agu_lsq_idx / agu_color,
+//   AGU (load)    : agu_valid / agu_resp / agu_op / agu_lsq_idx / agu_color,
 //                   held until agu_ready (back-pressure).
 //   Load buffer   : reissue_* (reissue), and watches ex_*.
 //   Store buffer  : answers the search with fw_match / fw_full / fw_data /
