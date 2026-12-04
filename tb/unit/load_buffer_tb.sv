@@ -22,6 +22,11 @@
 //       load decides to wait
 //   L6  wakeup needs the wrap bit too
 //   L7  reissue: oldest first
+//   L13 reissue taken: not offered again, even when it waits again at once
+//   L14 registered offer dropped by flush and reset; a held offer is kept
+//
+// Reissue is chosen one cycle ahead: a load ready at an edge is offered from
+// the next cycle on, never in the cycle it becomes ready.
 module load_buffer_tb;
   import execute_pkg::*;
 
@@ -230,6 +235,8 @@ module load_buffer_tb;
     leave(sb(1'b0, 3));
     chk(reissue_valid === 1'b0, "another store left: still waiting");
     leave(sb(1'b0, 4));
+    chk(reissue_valid === 1'b0, "ready, but chosen this cycle: not offered yet");
+    tick();
     chk(reissue_valid   === 1'b1,          "its store left: offered for reissue");
     chk(reissue_idx     === lb(1'b0, 2),   "reissue_idx: its load buffer entry");
     chk(reissue_addr    === 64'h8010,      "reissue_addr");
@@ -262,7 +269,9 @@ module load_buffer_tb;
     chk(ex_done === 1'b0, "still not done: the memory read of this cycle misses the write");
     tick();
     idle();
-    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 0), "ready for reissue at once");
+    chk(reissue_valid === 1'b0, "ready at once, chosen this cycle");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 0), "offered on the next cycle");
 
     // L6: a store with the same index but the other wrap bit is another
     // store: it does not wake the load.
@@ -273,6 +282,7 @@ module load_buffer_tb;
     leave(sb(1'b0, 5));
     chk(reissue_valid === 1'b0, "index 5 of the other lap: still waiting");
     leave(sb(1'b1, 5));
+    tick();
     chk(reissue_valid === 1'b1, "the right store: woken");
 
     // L7: two waiting loads wake together; the older (by age) is offered
@@ -283,6 +293,7 @@ module load_buffer_tb;
     exec(lb(1'b0, 0), 64'h8040, AGU_LD, 8'd51, 6'd7, 2, sb(1'b0, 1));   // younger, entry 0
     exec(lb(1'b0, 1), 64'h8048, AGU_LD, 8'd50, 6'd8, 2, sb(1'b0, 1));   // older,   entry 1
     leave(sb(1'b0, 1));
+    tick();
     chk(reissue_valid === 1'b1 && reissue_age === 8'd50 && reissue_idx === lb(1'b0, 1), "the older first");
     tick();
     chk(reissue_valid === 1'b1 && reissue_age === 8'd51 && reissue_idx === lb(1'b0, 0), "then the younger");
@@ -372,6 +383,8 @@ module load_buffer_tb;
     exec(lb(1'b0, 0), 64'h8600, AGU_LD, 8'd80, 6'd16, 0, '0);
     exec(lb(1'b0, 1), 64'h8608, AGU_LD, 8'd81, 6'd17, 2, sb(1'b0, 9));
     leave(sb(1'b0, 9));
+    reissue_ready = 1'b0;
+    tick();
     chk(reissue_valid === 1'b1, "the waiting load is ready");
     flush     = 1'b1;
     ld_commit = 3'b001;
@@ -387,6 +400,7 @@ module load_buffer_tb;
     settle();
     chk(viol_valid === 1'b0, "flushed loads are gone from the check");
     sx_valid = 1'b0;
+    reissue_ready = 1'b1;
 
     // L12: sixteen reservations fill the buffer; the tail wraps.
     cur = "L12 full";
@@ -407,6 +421,87 @@ module load_buffer_tb;
     chk(lb_free === LB_CNT_W'(16), "empty again");
     alloc(1);
     chk(lb_tail === lb(1'b1, 1), "next lap");
+
+    // L13: hazard (a). A (age 90, entry 0) and B (age 91, entry 1) are ready;
+    // A is offered and taken, and in the same edge re-executes and waits
+    // again for a store that leaves in that cycle, so it is ready again at
+    // once. The choice made in the cycle A was taken skipped A: B is offered
+    // next, A only after B, and each offer is taken exactly once.
+    cur = "L13 taken, ready again";
+    do_reset();
+    alloc(2);
+    exec(lb(1'b0, 0), 64'h8800, AGU_LD, 8'd90, 6'd18, 2, sb(1'b0, 2));
+    exec(lb(1'b0, 1), 64'h8808, AGU_LD, 8'd91, 6'd19, 2, sb(1'b0, 2));
+    leave(sb(1'b0, 2));
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 0), "A, the older, offered first");
+    // the load pipe takes A and executes it in the same cycle (ex_* = A)
+    set_ex(lb(1'b0, 0), 64'h8800, AGU_LD, 8'd90, 6'd18, 2, sb(1'b0, 6));
+    ret_valid = 1'b1;
+    ret_idx   = sb(1'b0, 6);
+    tick();
+    idle();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 1) && reissue_age === 8'd91,
+        "B next: A, taken last cycle, was not chosen again");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 0) && reissue_age === 8'd90,
+        "A again: its second wait, after B");
+    tick();
+    chk(reissue_valid === 1'b0, "both taken, nothing offered twice");
+    tick();
+    chk(reissue_valid === 1'b0, "still nothing");
+
+    // L14: hazard (b) and (c). A flush in the cycle a load is chosen drops the
+    // choice; a reset drops a held offer. An offer still valid and not taken
+    // is kept even when an older load becomes ready (it is chosen right after).
+    cur = "L14 registered offer";
+    do_reset();
+    alloc(2);
+    exec(lb(1'b0, 0), 64'h8900, AGU_LD, 8'd100, 6'd20, 2, sb(1'b0, 3));
+    // the store leaves now (wakeup edge), and the next cycle chooses the load
+    leave(sb(1'b0, 3));
+    flush = 1'b1;
+    settle();
+    chk(reissue_valid === 1'b0, "flush in the cycle of the choice: no offer");
+    tick();
+    flush = 1'b0;
+    chk(reissue_valid === 1'b0, "the choice made during the flush is dropped");
+    tick();
+    chk(reissue_valid === 1'b0, "and nothing comes later");
+    // the same entry, a new load after the flush: offered with its own data
+    alloc(1);
+    exec(lb(1'b0, 0), 64'h8a00, AGU_LW, 8'd110, 6'd21, 2, sb(1'b0, 4));
+    leave(sb(1'b0, 4));
+    reissue_ready = 1'b0;
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_addr === 64'h8a00 && reissue_op === AGU_LW &&
+        reissue_age === 8'd110 && reissue_dst_tag === 6'd21, "new load, new payload");
+    // held offer (age 110, entry 0); an older load (age 105, entry 1) wakes
+    alloc(1);
+    exec(lb(1'b0, 1), 64'h8a08, AGU_LD, 8'd105, 6'd22, 2, sb(1'b0, 5));
+    leave(sb(1'b0, 5));
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd110, "the held offer is kept");
+    reissue_ready = 1'b1;
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd105 && reissue_idx === lb(1'b0, 1),
+        "the older one right after");
+    // a held offer at reset
+    tick();
+    chk(reissue_valid === 1'b0, "entry 1 taken; nothing else ready");
+    reissue_ready = 1'b0;
+    exec(lb(1'b0, 1), 64'h8a08, AGU_LD, 8'd105, 6'd22, 2, sb(1'b0, 6));
+    leave(sb(1'b0, 6));
+    tick();
+    chk(reissue_valid === 1'b1, "offered and held");
+    reset = 1'b1;
+    settle();
+    tick();
+    reset = 1'b0;
+    chk(reissue_valid === 1'b0, "reset drops the held offer");
+    tick();
+    chk(reissue_valid === 1'b0, "and nothing comes later");
+    reissue_ready = 1'b1;
 
     $display("PASS load_buffer_tb (%0d checks)", checks);
     $finish;

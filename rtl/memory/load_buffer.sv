@@ -156,29 +156,64 @@ module load_buffer
     assign viol_age   = sx_age;
 
     // ---------------------------------------------------------------------------
-    // Reissue: the oldest ready load (no break: an entry replaces the best so
-    // far when the best is younger than it)
+    // Reissue, chosen one cycle ahead. The search for the oldest ready load is
+    // a serial loop over every entry, too long to feed the outputs and the
+    // load pipe's E1 in the same cycle, so its result goes to a register
+    // (rs_valid, rs_idx) and the outputs come from that register:
+    //   - the offer is re-checked against the current state of the entry
+    //     (ent_reissue[rs_idx]): an entry that left, was flushed or was taken
+    //     since the choice is not offered;
+    //   - the payload is read from the entry now, never kept from the choice;
+    //   - the search skips the registered entry, so the one accepted this
+    //     cycle is never chosen again for the next one;
+    //   - an offer still valid and not taken is kept (it may not be the oldest
+    //     any more; the load pipe still compares its age with the AGU's load).
+    // A load becomes visible to reissue one cycle after it is ready.
     // ---------------------------------------------------------------------------
-    logic        reissue_found;
-    logic [31:0] reissue_best;
+    logic                reissue_found;
+    logic [LB_PTR_W-2:0] reissue_best;
+    logic                rs_valid;  // registered choice
+    logic [LB_PTR_W-2:0] rs_idx;
+    logic                rs_ok;     // the registered entry is still ready for reissue
+    logic                rs_take;   // the registered offer is accepted this cycle
 
+    logic ent_cand[N];  // ready for reissue and not the registered entry
+    for (genvar i = 0; i < N; i++) begin : g_cand
+        assign ent_cand[i] = ent_reissue[i] && !(rs_valid && (rs_idx == (LB_PTR_W - 1)'(i)));
+    end
+
+    // The oldest candidate (no break: an entry replaces the best so far when
+    // the best is younger than it).
     always_comb begin
         reissue_found = 1'b0;
-        reissue_best  = 0;
+        reissue_best  = '0;
         for (int i = 0; i < N; i++)
-        if (ent_reissue[i] && (!reissue_found || age_is_younger(ent_age[reissue_best], ent_age[i]))) begin
+        if (ent_cand[i] && (!reissue_found || age_is_younger(ent_age[reissue_best], ent_age[i]))) begin
             reissue_found = 1'b1;
-            reissue_best  = i;
+            reissue_best  = (LB_PTR_W - 1)'(i);
         end
     end
 
-    assign reissue_valid   = reissue_found && !flush;
-    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (reissue_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(reissue_best)});
-    assign reissue_addr    = ent_addr[reissue_best];
-    assign reissue_op      = ent_op[reissue_best];
-    assign reissue_color   = ent_color[reissue_best];
-    assign reissue_dst_tag = ent_dst_tag[reissue_best];
-    assign reissue_age     = ent_age[reissue_best];
+    assign rs_ok   = rs_valid && ent_reissue[rs_idx];
+    assign rs_take = reissue_valid && reissue_ready;
+
+    always_ff @(posedge clk) begin
+        if (reset || flush) begin
+            rs_valid <= 1'b0;
+            rs_idx   <= '0;
+        end else if (rs_take || !rs_ok) begin
+            rs_valid <= reissue_found;
+            rs_idx   <= reissue_best;
+        end
+    end
+
+    assign reissue_valid   = rs_ok && !flush;
+    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (rs_idx < (LB_PTR_W - 1)'(lb_ptr_idx(head))), rs_idx});
+    assign reissue_addr    = ent_addr[rs_idx];
+    assign reissue_op      = ent_op[rs_idx];
+    assign reissue_color   = ent_color[rs_idx];
+    assign reissue_dst_tag = ent_dst_tag[rs_idx];
+    assign reissue_age     = ent_age[rs_idx];
 
     // ---------------------------------------------------------------------------
     // Update
@@ -224,9 +259,9 @@ module load_buffer
                 for (int i = 0; i < N; i++) if (ent_wake[i]) ent_ready[i] <= 1'b1;
 
                 // Reissue taken: the load is in flight again until it re-executes.
-                if (reissue_valid && reissue_ready) begin
-                    ent_state[reissue_best] <= S_RES;
-                    ent_ready[reissue_best] <= 1'b0;
+                if (rs_take) begin
+                    ent_state[rs_idx] <= S_RES;
+                    ent_ready[rs_idx] <= 1'b0;
                 end
 
                 // Execution: finished, or waiting for the store that blocks it.
