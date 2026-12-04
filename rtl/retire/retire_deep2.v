@@ -62,6 +62,8 @@ module retire_deep2 #(
   wire [LANES*ROB_ROWS-1:0] wb_hit;
   wire [LANES*ROB_ROWS-1:0] xc_hit;
   wire [LANES*XC_PORTS*ROB_ROWS-1:0] xc_hit_pp;
+  wire [LANES*ROB_ROWS-1:0] viol_hit;
+  wire [LANES-1:0]          viol_lane;
   wire [PC_W-1:0]           h_rowpc;
   wire [LANES-1:0]          cm_mask;
   wire                      head_adv;
@@ -101,6 +103,8 @@ module retire_deep2 #(
       .wb_tag       (wb_tag),
       .xc_valid     (xc_valid),
       .xc_tag       (xc_tag),
+      .viol_valid   (viol_valid),
+      .viol_tag     (viol_tag),
       .fire         (fire),
       .head_q       (head_q),
       .tail_q       (tail_q),
@@ -110,6 +114,7 @@ module retire_deep2 #(
       .wb_hit       (wb_hit),
       .xc_hit       (xc_hit),
       .xc_hit_pp    (xc_hit_pp),
+      .viol_hit     (viol_hit),
       .h_rowpc      (h_rowpc),
       .kill_hit     (kill_hit),
       .kill_acc     (kill_acc),
@@ -125,6 +130,7 @@ module retire_deep2 #(
   wire [LANES-1:0]         h_valid;
   wire [LANES-1:0]         h_done;
   wire [LANES-1:0]         h_exc;
+  wire [LANES-1:0]         h_viol;
   wire [LANES-1:0]         h_has_dst;
   wire [LANES*AREG_W-1:0]  h_ldst;
   wire [LANES*PREG_W-1:0]  h_pdst;
@@ -174,6 +180,7 @@ module retire_deep2 #(
           .xc_hit   (xc_hit[gk*ROB_ROWS +: ROB_ROWS]),
           .xc_hit_p_in(xc_hit_pp[gk*XC_PORTS*ROB_ROWS +: XC_PORTS*ROB_ROWS]),
           .xc_acc   (xc_acc_l[gk*XC_PORTS +: XC_PORTS]),
+          .viol_hit (viol_hit[gk*ROB_ROWS +: ROB_ROWS]),
           .kill_hit (kill_hit[gk*ROB_ROWS +: ROB_ROWS]),
           .kill_m   (kill_m[gk*ROB_ROWS +: ROB_ROWS]),
           .kill_live(kill_live[gk]),
@@ -182,6 +189,7 @@ module retire_deep2 #(
           .h_valid  (h_valid[gk]),
           .h_done   (h_done[gk]),
           .h_exc    (h_exc[gk]),
+          .h_viol   (h_viol[gk]),
           .h_ldst   (h_ldst[gk*AREG_W +: AREG_W]),
           .h_has_dst(h_has_dst[gk]),
           .h_pdst   (h_pdst[gk*PREG_W +: PREG_W]),
@@ -239,6 +247,7 @@ module retire_deep2 #(
       .h_valid    (h_valid),
       .h_done     (h_done),
       .h_exc      (h_exc),
+      .h_viol     (h_viol),
       .h_serial   (h_serial),
       .h_store    (h_store),
       .lsu_q      (lsu_q),
@@ -247,6 +256,7 @@ module retire_deep2 #(
       .cm_mask    (cm_mask),
       .head_adv   (head_adv),
       .exc_lane   (exc_lane),
+      .viol_lane  (viol_lane),
       .exc_at_head(exc_at_head)
   );
 
@@ -300,6 +310,7 @@ module retire_deep2 #(
   ) u_fg (
       .exc_at_head(exc_at_head),
       .exc_lane   (exc_lane),
+      .viol_lane  (viol_lane),
       .cm_mask    (cm_mask),
       .h_mret     (h_mret),
       .h_rowpc    (h_rowpc),
