@@ -551,11 +551,9 @@ module core_isa_tb #(
         if (u_core.st_commit[k]) begin n_commit_st++; last_evt = cyc; end
         if (u_core.ld_commit[k]) begin n_commit_ld++; last_evt = cyc; end
       end
-      // The core has no flush for a memory order violation yet (decision 17,
-      // open): the load that read too early keeps its stale value.
-      if (mem_viol_valid)
-        fail($sformatf("violação de ordem de memória (idade do store %0d): o core ainda não se recupera dela",
-                       mem_viol_age));
+      // A memory order violation is not a failure: the ROB flushes at the
+      // store's commit and the load runs again (decision 17). The commit
+      // stream above checks the value it finally commits.
     end
   end
 
