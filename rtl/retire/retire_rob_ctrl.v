@@ -30,6 +30,8 @@ module retire_rob_ctrl #(
     input  wire [WB_PORTS*TAG_W-1:0]    wb_tag,
     input  wire [XC_PORTS-1:0]          xc_valid,
     input  wire [XC_PORTS*TAG_W-1:0]    xc_tag,
+    input  wire                         viol_valid,
+    input  wire [TAG_W-1:0]             viol_tag,
 
     output wire                         fire,
     output reg  [ROB_ROW_W:0]           head_q,
@@ -40,6 +42,7 @@ module retire_rob_ctrl #(
     output wire [LANES*ROB_ROWS-1:0]    wb_hit,
     output wire [LANES*ROB_ROWS-1:0]    xc_hit,
     output wire [LANES*XC_PORTS*ROB_ROWS-1:0] xc_hit_pp,
+    output wire [LANES*ROB_ROWS-1:0]    viol_hit,
     output wire [PC_W-1:0]              h_rowpc,
 
     output wire [LANES*ROB_ROWS-1:0]    kill_hit,
@@ -134,6 +137,26 @@ module retire_rob_ctrl #(
   assign wb_hit = wb_hit_c;
   assign xc_hit = xc_hit_c;
   assign xc_hit_pp = xc_hit_pp_c;
+
+  // Memory-order violation (decision 17): one more tag match, like an xc
+  // port, but it only marks the store's entry (see retire_rob_bank).
+  reg [LANES*ROB_ROWS-1:0] viol_hit_c;
+  integer                  vk;
+  integer                  vr;
+
+  always @* begin
+    viol_hit_c = {(LANES * ROB_ROWS){1'b0}};
+    for (vk = 0; vk < LANES; vk = vk + 1) begin
+      for (vr = 0; vr < ROB_ROWS; vr = vr + 1) begin
+        viol_hit_c[vk*ROB_ROWS + vr]
+            = viol_valid & (viol_tag[1:0] == vk[1:0])
+              & (viol_tag[TAG_W-2:2] == vr[ROB_ROW_W-1:0])
+              & (rowwrap[vr] == viol_tag[TAG_W-1]);
+      end
+    end
+  end
+
+  assign viol_hit = viol_hit_c;
 
   reg [LANES*ROB_ROWS-1:0] kill_hit_c;
   integer                  kl;

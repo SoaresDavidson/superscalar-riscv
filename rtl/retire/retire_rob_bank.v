@@ -29,6 +29,7 @@ module retire_rob_bank #(
     input  wire [ROB_ROWS-1:0]       xc_hit,
     input  wire [XC_PORTS*ROB_ROWS-1:0] xc_hit_p_in,
     output wire [XC_PORTS-1:0]       xc_acc,
+    input  wire [ROB_ROWS-1:0]       viol_hit,
 
     input  wire [ROB_ROWS-1:0]       kill_hit,
     input  wire [ROB_ROWS-1:0]       kill_m,
@@ -39,6 +40,7 @@ module retire_rob_bank #(
     output wire                      h_valid,
     output wire                      h_done,
     output wire                      h_exc,
+    output wire                      h_viol,
     output wire [AREG_W-1:0]         h_ldst,
     output wire                      h_has_dst,
     output wire [PREG_W-1:0]         h_pdst,
@@ -49,6 +51,7 @@ module retire_rob_bank #(
   reg [ROB_ROWS-1:0] valid_q;
   reg [ROB_ROWS-1:0] done_q;
   reg [ROB_ROWS-1:0] exc_q;
+  reg [ROB_ROWS-1:0] viol_q;
 
   reg [AREG_W-1:0]        ldst_m  [0:ROB_ROWS-1];
   reg                     has_m   [0:ROB_ROWS-1];
@@ -62,6 +65,11 @@ module retire_rob_bank #(
 
   wire [ROB_ROWS-1:0] set_done = valid_q & (wb_hit | xc_hit);
   wire [ROB_ROWS-1:0] set_exc  = valid_q & xc_hit & ~done_q & ~wb_hit;
+  // A violation only marks the entry: it does not complete it, and unlike an
+  // exception it is taken when the entry is already done or completes in the
+  // same cycle (the load buffer raises it in the cycle the store executes,
+  // the same cycle its completion is written).
+  wire [ROB_ROWS-1:0] set_viol = valid_q & viol_hit;
 
   wire [XC_PORTS*ROB_ROWS-1:0] xc_hit_p = xc_hit_p_in & ~{XC_PORTS{kill_m}};
 
@@ -88,16 +96,19 @@ module retire_rob_bank #(
   wire [ROB_ROWS-1:0] n_valid = clr ? {ROB_ROWS{1'b0}} : (((a_oh & av) | (keep & valid_q)) & ~kill_m);
   wire [ROB_ROWS-1:0] n_done  = clr ? {ROB_ROWS{1'b0}} : (((a_oh & ad) | (keep & (done_q | set_done))) & ~kill_m);
   wire [ROB_ROWS-1:0] n_exc   = clr ? {ROB_ROWS{1'b0}} : (((a_oh & ae) | (keep & (exc_q | set_exc))) & ~kill_m);
+  wire [ROB_ROWS-1:0] n_viol  = clr ? {ROB_ROWS{1'b0}} : ((keep & (viol_q | set_viol)) & ~kill_m);
 
   always @(posedge clk) begin
     if (!rst_n) begin
       valid_q <= {ROB_ROWS{1'b0}};
       done_q  <= {ROB_ROWS{1'b0}};
       exc_q   <= {ROB_ROWS{1'b0}};
+      viol_q  <= {ROB_ROWS{1'b0}};
     end else begin
       valid_q <= n_valid;
       done_q  <= n_done;
       exc_q   <= n_exc;
+      viol_q  <= n_viol;
     end
   end
 
@@ -114,6 +125,7 @@ module retire_rob_bank #(
   assign h_valid   = valid_q[h_row];
   assign h_done    = done_q[h_row];
   assign h_exc     = exc_q[h_row];
+  assign h_viol    = viol_q[h_row];
   assign h_ldst    = ldst_m[h_row];
   assign h_has_dst = has_m[h_row];
   assign h_pdst    = pdst_m[h_row];

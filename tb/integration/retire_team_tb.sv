@@ -35,6 +35,8 @@ module retire_team_tb
   logic [WB_N-1:0]            resp_valid;
   fu_resp_t [WB_N-1:0]        resp;
   redirect_t                  redirect;
+  logic                       viol_valid;
+  age_t                       viol_age;
   logic [W-1:0]               commit_valid;
   reg_t [W-1:0]               commit_rd;
   tag_t [W-1:0]               commit_tag;
@@ -95,6 +97,8 @@ module retire_team_tb
       .resp_valid       (resp_valid),
       .resp             (resp),
       .redirect         (redirect),
+      .viol_valid       (viol_valid),
+      .viol_age         (viol_age),
       .commit_valid     (commit_valid),
       .commit_rd        (commit_rd),
       .commit_tag       (commit_tag),
@@ -161,6 +165,8 @@ module retire_team_tb
   integer      rowseq;
   logic [63:0] next_pc;
   logic [63:0] exp_mtvec;
+  logic [63:0] exp_mepc;
+  logic [63:0] exp_mcause;
 
   integer      i_kind  [0:NI-1];
   integer      i_rd    [0:NI-1];
@@ -297,6 +303,8 @@ module retire_team_tb
       resp_valid         = '0;
       resp               = '0;
       redirect           = '0;
+      viol_valid         = 1'b0;
+      viol_age           = '0;
       mtvec_wr_valid     = 1'b0;
       ren_dispatch_valid = 1'b0;
       ren_slot_valid     = '0;
@@ -514,6 +522,17 @@ module retire_team_tb
     end
   endtask
 
+  // Memory-order violation from the load buffer: marks the store's entry. It
+  // comes in the cycle the store executes, so the tests drive it with the
+  // store's own completion unless they say otherwise.
+  task viol(input integer idx);
+    begin
+      if (idx >= n_disp || idx < n_comm) fail("script: violation for an instruction that is not in flight");
+      viol_valid = 1'b1;
+      viol_age   = i_age[idx];
+    end
+  endtask
+
   task wait_flush;
     integer c0, t;
     begin
@@ -610,6 +629,7 @@ module retire_team_tb
     end
     for (s_i = 0; s_i < 3; s_i = s_i + 1) begin b_kind[s_i] = 0; b_rd[s_i] = 0; b_rs1[s_i] = 0; b_rs2[s_i] = 0; end
     rob_alloc = '0; rob_entry = '0; rob_uop = '0; rob_sys_kind = '0; resp_valid = '0; resp = '0; redirect = '0;
+    viol_valid = 1'b0; viol_age = '0;
     lsu_ready = 1'b1; mtvec_wr_valid = 1'b0; mtvec_wr_data = '0; csr_rd_addr = '0;
     ren_dispatch_valid = 1'b0; ren_slot_valid = '0; ren_rs1 = '0; ren_rs2 = '0; ren_rd = '0; ren_writes_rd = '0;
     ren_rs1_dep = '0; ren_rs2_dep = '0; ren_rd_dep = '0; ren_rob_ready = 1'b1;
@@ -741,12 +761,139 @@ module retire_team_tb
     check_map("S7");
     csr_rd(12'hB02, n_comm, "S7 minstret");
     if (errors == e0) $display("PASS S7 FENCE and FENCE.I in lanes 1 and 2 commit alone");
+    exp_mepc = s_pc + 64'd4; exp_mcause = 64'd11;
+
+    // ---------------------------------------------------------------------
+    // Violation flush (decision 17): the marked store commits, everything
+    // younger is discarded, fetch restarts at store pc + 4, no trap.
+    // ---------------------------------------------------------------------
+    e0 = errors;
+    s_pc = next_pc;
+    slot(0, K_ST, 0, 1, 2); slot(1, K_ALU, 15, 0, 0); slot(2, K_LD, 16, 0, 0); dispatch(3);
+    s_a = n_disp - 3; s_b = n_disp - 2; s_c = n_disp - 1;
+    slot(0, K_ALU, 17, 0, 0); slot(1, K_ALU, 18, 0, 0); dispatch(2);
+    s_d = n_comm;
+    complete(s_b);
+    complete(s_c);
+    complete(n_disp - 1);
+    complete(n_disp - 2);
+    tick;
+    expect_flush(s_pc + 64'd4);
+    complete(s_a);
+    viol(s_a);
+    wait_flush;
+    if (n_comm != s_d + 1) fail("S8: the violation flush did not commit exactly the store");
+    tick;
+    csr_rd(12'h341, exp_mepc, "S8 mepc unchanged");
+    csr_rd(12'h342, exp_mcause, "S8 mcause unchanged");
+    check_map("S8");
+    slot(0, K_ALU, 15, 0, 0); dispatch(1);
+    complete(n_disp - 1);
+    drain;
+    check_map("S8 after the refetch");
+    csr_rd(12'hB02, n_comm, "S8 minstret");
+    if (errors == e0) $display("PASS S8 violation on a lane 0 store: store commits, younger lanes and rows discarded, pc + 4, no trap");
+
+    e0 = errors;
+    s_pc = next_pc;
+    slot(0, K_ALU, 19, 0, 0); slot(1, K_ALU, 20, 0, 0); slot(2, K_ST, 0, 19, 20); dispatch(3);
+    s_a = n_disp - 3; s_b = n_disp - 2; s_c = n_disp - 1;
+    slot(0, K_ALU, 21, 0, 0); slot(1, K_ALU, 22, 0, 0); slot(2, K_ALU, 23, 0, 0); dispatch(3);
+    complete(n_disp - 1);
+    complete(n_disp - 2);
+    complete(n_disp - 3);
+    complete(s_c);
+    tick;
+    viol(s_c);
+    tick;
+    lsu_ready = 1'b0;
+    complete(s_a);
+    complete(s_b);
+    repeat (6) tick;
+    if (n_comm != s_a + 2) fail("S9: lanes 0 and 1 did not commit while the store waits for lsu_ready");
+    expect_flush(s_pc + 64'd12);
+    lsu_ready = 1'b1;
+    wait_flush;
+    if (n_comm != s_c + 1) fail("S9: the flush did not commit up to the lane 2 store");
+    drain;
+    check_map("S9");
+    if (errors == e0) $display("PASS S9 violation after the store was done, lane 2 store held by lsu_ready: no flush before its commit, pc + 4");
+
+    e0 = errors;
+    s_pc = next_pc;
+    slot(0, K_ALU, 24, 0, 0); slot(1, K_ST, 0, 24, 0); slot(2, K_ALU, 25, 0, 0); dispatch(3);
+    s_a = n_disp - 3; s_b = n_disp - 2; s_c = n_disp - 1;
+    complete(s_c);
+    complete(s_a);
+    tick;
+    expect_flush(s_pc + 64'd8);
+    complete(s_b);
+    viol(s_b);
+    tick;
+    viol(s_b);
+    wait_flush;
+    if (n_comm != s_b + 1) fail("S10: lane 2 committed in the bundle of the lane 1 violating store");
+    drain;
+    check_map("S10");
+    if (errors == e0) $display("PASS S10 lane 1 store violates twice, lanes 0 and 1 commit together, lane 2 discarded");
+
+    e0 = errors;
+    s_pc = next_pc;
+    slot(0, K_ALU, 26, 0, 0); slot(1, K_ST, 0, 26, 0); slot(2, K_ALU, 27, 0, 0); dispatch(3);
+    s_a = n_disp - 3; s_b = n_disp - 2; s_c = n_disp - 1;
+    complete(s_a);
+    complete(s_c);
+    tick;
+    expect_flush(exp_mtvec);
+    answer(s_b, 2, 1'b1, CAUSE_STORE_MISALIGNED, 64'h0000_0000_0000_3001);
+    viol(s_b);
+    wait_flush;
+    tick;
+    csr_rd(12'h341, s_pc + 64'd4, "S11 mepc");
+    csr_rd(12'h342, 64'd6, "S11 mcause");
+    csr_rd(12'h343, 64'h0000_0000_0000_3001, "S11 mtval");
+    exp_mepc = s_pc + 64'd4; exp_mcause = 64'd6;
+    check_map("S11");
+    slot(0, K_ALU, 26, 0, 0); dispatch(1);
+    complete(n_disp - 1);
+    drain;
+    if (errors == e0) $display("PASS S11 exception and violation on one store: the exception wins (trap, store not committed)");
+
+    e0 = errors;
+    s_pc = next_pc;
+    slot(0, K_ST, 0, 1, 2); slot(1, K_BR, 0, 1, 0); slot(2, K_ALU, 28, 0, 0); dispatch(3);
+    s_a = n_disp - 3; s_b = n_disp - 2; s_c = n_disp - 1;
+    complete(s_c);
+    answer(s_b, 1, 1'b0, CAUSE_NONE, 64'h0);
+    redirect.valid = 1'b1; redirect.pc = 64'h0000_0000_0000_9000; redirect.age = i_age[s_b];
+    tick;
+    expect_flush(s_pc + 64'd4);
+    complete(s_a);
+    viol(s_a);
+    wait_flush;
+    if (n_comm != s_a + 1) fail("S12: the mispredicted branch behind the violating store committed");
+    drain;
+
+    slot(0, K_BR, 0, 1, 0); slot(1, K_ST, 0, 1, 2); dispatch(2);
+    s_a = n_disp - 2; s_b = n_disp - 1;
+    complete(s_b);
+    viol(s_b);
+    tick;
+    expect_flush(64'h0000_0000_0000_a000);
+    answer(s_a, 1, 1'b0, CAUSE_NONE, 64'h0);
+    redirect.valid = 1'b1; redirect.pc = 64'h0000_0000_0000_a000; redirect.age = i_age[s_a];
+    wait_flush;
+    if (n_comm != s_a + 1) fail("S12: the violating store behind the mispredicted branch committed");
+    drain;
+    check_map("S12");
+    csr_rd(12'h342, exp_mcause, "S12 mcause unchanged");
+    if (errors == e0) $display("PASS S12 violation vs mispredict: the older of the two picks the flush target");
 
     e0 = errors;
     if (cov_same_cycle < 1) fail("S4 never produced a flush cycle that also commits a destination");
-    if (flush_cnt != 6) begin
+    if (flush_cnt != 12) begin
       fail("unexpected number of flush cycles");
-      $display("  flushes %0d, expected 6 (S2 trap, S2 MRET, S3, S4, S5, S6)", flush_cnt);
+      $display("  flushes %0d, expected 12 (S2 trap, S2 MRET, S3, S4, S5, S6, S8, S9, S10, S11, S12 x2)", flush_cnt);
     end
 
     s_d = 0;

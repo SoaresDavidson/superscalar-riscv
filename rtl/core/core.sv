@@ -18,9 +18,11 @@
 //     the synthesis can put an SRAM macro there (data_mem_sram);
 //   - Branch Unit: takes br_req from rs_int, answers on br_resp and drives
 //     the ROB redirect input;
-//   - mem_viol_valid/mem_viol_age: the load buffer's violation signal. The
-//     ROB has no violation flush yet (decision 17, open), so nothing in the
-//     core takes it; a testbench must treat it as a failure.
+//   - mem_viol_valid/mem_viol_age: a copy of the load buffer's violation
+//     signal, for observation only. The ROB takes it (viol_valid/viol_age),
+//     marks the store and, when the store commits, flushes everything
+//     younger and restarts Fetch at the store pc + 4, with no trap (decision
+//     17). A violation is a normal event, not a failure.
 //
 // Flush: the ROB flush is total (it empties the pipeline at commit). Every
 // block flushes on it. The FUs only know the selective flush by age, so the
@@ -67,7 +69,7 @@ module core
     output xlen_t                   dmem_wr_data,      // bytes already in place
     output logic [7:0]              dmem_wr_strb,
 
-    // Memory order violation (no receiver yet, see the header)
+    // Memory order violation (observation; the ROB takes it, see the header)
     output logic                    mem_viol_valid,
     output age_t                    mem_viol_age,
 
@@ -448,7 +450,7 @@ module core
       .sx_addr   (agu_addr),
       .sx_op     (agu_op),
       .sx_age    (agu_age),
-      .viol_valid (mem_viol_valid),
+      .viol_valid (mem_viol_valid),   // to the ROB too
       .viol_age   (mem_viol_age),
       .ld_commit
   );
@@ -474,6 +476,8 @@ module core
       .resp_valid       (rob_resp_valid),
       .resp             (rob_resp),
       .redirect         (br_redirect),
+      .viol_valid       (mem_viol_valid),
+      .viol_age         (mem_viol_age),
       .commit_valid, .commit_rd, .commit_tag, .commit_old_tag,
       .flush,
       .be_redirect_valid, .be_redirect_pc,

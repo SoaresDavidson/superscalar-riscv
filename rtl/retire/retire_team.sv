@@ -28,6 +28,13 @@ module retire_team
     input  fu_resp_t [WB_N-1:0]     resp,
     input  redirect_t               redirect,
 
+    // Memory-order violation from the load buffer (decision 17): the age of
+    // a store that executed after a younger load read the same bytes. The
+    // ROB marks the store; when it commits, everything younger is discarded
+    // and fetch restarts at the store pc + 4, with no trap.
+    input  logic                    viol_valid,
+    input  age_t                    viol_age,
+
     output logic [W-1:0]            commit_valid,
     output reg_t [W-1:0]            commit_rd,
     output tag_t [W-1:0]            commit_tag,
@@ -92,6 +99,7 @@ module retire_team
   logic [3*RTAG_W-1:0]          r_xc_tag;
   logic [3*5-1:0]               r_xc_cause;
   logic [3*XLEN-1:0]            r_xc_tval;
+  logic [RTAG_W-1:0]            r_viol_tag;
 
   logic                         r_alloc_ready;
   logic [$clog2(ROB_ROWS):0]    r_tag_base;
@@ -268,6 +276,8 @@ module retire_team
   assign r_xc_cause[2*5 +: 5]          = {1'b0, lsu_cause};
   assign r_xc_tval[2*XLEN +: XLEN]     = r_lsu.result;
 
+  assign r_viol_tag = viol_age[AGE_W-1:SHIFT];
+
   assign commit_valid      = r_free_valid;
   assign flush             = r_flush_valid;
   assign be_redirect_valid = r_flush_valid;
@@ -314,6 +324,8 @@ module retire_team
         .xc_tag           (r_xc_tag),
         .xc_cause         (r_xc_cause),
         .xc_tval          (r_xc_tval),
+        .viol_valid       (viol_valid),
+        .viol_tag         (r_viol_tag),
         .br_kill_valid    (1'b0),
         .br_kill_tag      ({RTAG_W{1'b0}}),
         .squash_valid     (r_squash_valid),
@@ -382,6 +394,8 @@ module retire_team
         .xc_tag           (r_xc_tag),
         .xc_cause         (r_xc_cause),
         .xc_tval          (r_xc_tval),
+        .viol_valid       (viol_valid),
+        .viol_tag         (r_viol_tag),
         .br_kill_valid    (1'b0),
         .br_kill_tag      ({RTAG_W{1'b0}}),
         .squash_valid     (r_squash_valid),
@@ -419,7 +433,7 @@ module retire_team
   end
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, |rob_uop, |rob_entry, |resp, r_squash_valid, |r_squash_tag, |r_rrat_flat, |r_head_tag,
+  assign unused_ok = &{1'b0, |rob_uop, |rob_entry, |resp, |viol_age, r_squash_valid, |r_squash_tag, |r_rrat_flat, |r_head_tag,
                        |r_trace_row_pc, |r_trace_row_tag, |r_trace_ldst, |r_trace_pdst, |r_trace_stale,
                        |r_trace_has_dst, |r_trace_is_store, |r_trace_flush_cause, r_trace_trap_valid,
                        |retire_commit_valid, |r_bru, |r_agu, |r_lsu, |redirect, |bru_age, |agu_age, |lsu_age};

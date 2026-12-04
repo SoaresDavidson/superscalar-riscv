@@ -11,15 +11,20 @@
 //     mem64() below; the reference model keeps its own copy.
 //   - Branch Unit: absent (br_req_ready = 0). The program has no branches.
 //
-// The core has no flush for a memory order violation yet (decision 17, open):
-// mem_viol_valid has no receiver. The program is written so that no load
-// overlaps an older store that could still be without an address when the
-// load executes (see "Store then load" below), and any violation fails the
-// test.
+// Memory order violation (decision 17): the ROB marks the store and, when it
+// commits, flushes everything younger and restarts Fetch at the store pc + 4.
+// Section 1b forces one; the rest of the program is written so that no other
+// load overlaps an older store still without an address (see "Store then
+// load" below).
 //
 // Program, in sections:
 //   1. ALU: dependencies inside a bundle, same register as source and
 //      destination, x0 as destination, a 32-bit overflow.
+//  1b. A violation: an SD whose data comes at the end of a chain of ALU
+//      operations, and a younger LD from the same address with its base
+//      ready. The load executes first and reads the old value; when the SD
+//      executes the load buffer flags it, and the SD's commit flushes and
+//      refetches the LD, which then reads the stored value.
 //   2. Loads of every size and sign, a load to x0, a load whose address comes
 //      from another load, and ALU work that finishes before them.
 //   3. A barrier: one register (x19) summing every loaded value, so it is
@@ -40,9 +45,10 @@
 //      committed mapping and reuse the tags freed by the flush.
 //
 // Checks: the commit stream (rd and value, in program order) against a
-// reference model; the number of loads and stores committed; exactly one
-// flush, to mtvec; nothing commits after the handler; Fetch keeps running;
-// no memory order violation; the final data memory against the reference;
+// reference model; the number of loads and stores committed; one flush to
+// mtvec and at least one violation flush, to the pc after the SD of 1b, and
+// no other; nothing commits after the handler; Fetch keeps running; the
+// violation was raised; the final data memory against the reference;
 // and that the hazards above really happened: forwarding, a reissued load,
 // back-pressure and, with MEM_LAT >= 20, full load and store buffers and a
 // read in flight at the flush.
@@ -210,7 +216,7 @@ module core_tb #(
   localparam int NHAND    = 3;
   logic [31:0] main_prog [MAIN_MAX];
   logic [31:0] hand_prog [NHAND];
-  int          n_main, exc;
+  int          n_main, exc, viol_sd;
 
   // ---------------------------------------------------------------------------
   // Reference model: runs main up to exc (excluded), then the handler, and
@@ -299,6 +305,7 @@ module core_tb #(
   // ---------------------------------------------------------------------------
   logic [63:0] val_by_tag [PRF_ENTRIES];   // last value written to each tag
   int n_commit_rd, n_commit_st, n_commit_ld, n_flush, n_fwd, n_reissue;
+  int n_viol, n_vflush;                    // violations raised, violation flushes
   int rd_out;                              // data memory reads in flight
   logic seen_rs_stall, seen_int_full, seen_sb_full, seen_lb_full, seen_flush_rd;
 
@@ -308,16 +315,20 @@ module core_tb #(
       for (int p = 0; p < 3; p++)
         if (u_core.wb_valid[p]) val_by_tag[u_core.wb_tag[p]] = u_core.wb_data[p];
 
-      if (mem_viol_valid)
-        $fatal(1, "violação de ordem de memória (idade do store %0d, ciclo %0d): o core ainda não se recupera dela",
-               mem_viol_age, cyc);
+      if (mem_viol_valid) n_viol++;
 
       if (u_core.flush) begin
         n_flush++;
-        if (u_core.be_redirect_pc !== MTVEC)
-          $fatal(1, "flush redireciona para %h, esperado mtvec %h",
-                 u_core.be_redirect_pc, MTVEC);
-        if (rd_out > 0 || u_core.u_load_pipe.e2_valid) seen_flush_rd = 1'b1;
+        if (u_core.be_redirect_pc === RESET_PC + 64'(4 * (viol_sd + 1))) begin
+          if (n_viol == 0)
+            $fatal(1, "flush de violação (ciclo %0d) sem violação antes", cyc);
+          n_vflush++;
+        end else begin
+          if (u_core.be_redirect_pc !== MTVEC)
+            $fatal(1, "flush redireciona para %h, esperado mtvec %h ou %h (SD + 4)",
+                   u_core.be_redirect_pc, MTVEC, RESET_PC + 64'(4 * (viol_sd + 1)));
+          if (rd_out > 0 || u_core.u_load_pipe.e2_valid) seen_flush_rd = 1'b1;
+        end
       end
 
       for (int k = 0; k < W; k++) begin
@@ -365,6 +376,18 @@ module core_tb #(
     main_prog[p++] = LUI (10, 32'h00008);    // x10 = 0x8000 = BASE
     main_prog[p++] = LUI (5, 32'h7FFFF);
     main_prog[p++] = ADDW(6, 5, 5);          // wraps and sign-extends
+
+    // 1b. Violation. x23 is ready only after eight dependent ALU operations;
+    // the LD has its base (x10) and nothing to wait for, so it leaves the
+    // memory RS first and reads the initial contents of BASE + 296. The SD
+    // then executes and the load buffer flags the LD. Nothing else touches
+    // BASE + 296.
+    main_prog[p++] = ADDI(23, 0, 1);
+    for (int k = 0; k < 8; k++) main_prog[p++] = ADDI(23, 23, k + 1);
+    viol_sd = p;
+    main_prog[p++] = SD  (23, 10, 296);
+    main_prog[p++] = LD  (24, 10, 296);      // younger, executes first
+    main_prog[p++] = ADD (25, 24, 23);
 
     // 2. Loads: every size and sign, at several positions in the doubleword.
     main_prog[p++] = LD  (11, 10, 0);
@@ -492,7 +515,7 @@ module core_tb #(
     reference();
 
     n_commit_rd = 0; n_commit_st = 0; n_commit_ld = 0; n_flush = 0;
-    n_fwd = 0; n_reissue = 0; rd_out = 0;
+    n_fwd = 0; n_reissue = 0; rd_out = 0; n_viol = 0; n_vflush = 0;
     seen_rs_stall = 1'b0; seen_int_full = 1'b0;
     seen_sb_full = 1'b0; seen_lb_full = 1'b0; seen_flush_rd = 1'b0;
 
@@ -502,7 +525,7 @@ module core_tb #(
     $display("%s", BAR);
     $display("    programa: %0d instruções, LD desalinhado no índice %0d; handler: %0d",
              n_main, exc, NHAND);
-    $display("    esperado: %0d commits de registrador, %0d loads, %0d stores, 1 flush",
+    $display("    esperado: %0d commits de registrador, %0d loads, %0d stores, 1 flush para mtvec e os de violação",
              n_exp, n_ld, n_st);
 
     reset = 1'b1;
@@ -523,7 +546,10 @@ module core_tb #(
 
     if (n_commit_rd !== n_exp)
       $fatal(1, "%0d commits de registrador, esperado %0d", n_commit_rd, n_exp);
-    if (n_flush !== 1)        $fatal(1, "%0d flushes, esperado 1", n_flush);
+    if (n_viol < 1)    $fatal(1, "nenhuma violação de ordem de memória: a seção 1b não a provocou");
+    if (n_vflush < 1)  $fatal(1, "nenhum flush de violação");
+    if (n_flush !== 1 + n_vflush)
+      $fatal(1, "%0d flushes, esperado 1 para mtvec e %0d de violação", n_flush, n_vflush);
     if (n_commit_st !== n_st)
       $fatal(1, "%0d stores com commit, esperado %0d", n_commit_st, n_st);
     if (n_commit_ld !== n_ld)
@@ -557,7 +583,7 @@ module core_tb #(
     $display("  commits de registrador : %0d de %0d", n_commit_rd, n_exp);
     $display("  loads com commit       : %0d de %0d", n_commit_ld, n_ld);
     $display("  stores com commit      : %0d de %0d", n_commit_st, n_st);
-    $display("  flushes                : %0d, para mtvec %h", n_flush, MTVEC);
+    $display("  flushes                : %0d (%0d de violação, %0d violações)", n_flush, n_vflush, n_viol);
     $display("  forwarding / reemissão : %0d / %0d", n_fwd, n_reissue);
     $display("  buffers cheios         : load %0d, store %0d; leitura em voo no flush: %0d",
              seen_lb_full, seen_sb_full, seen_flush_rd);
@@ -566,8 +592,8 @@ module core_tb #(
     $display("  RESULTADO              : TODAS AS CONFERÊNCIAS OK");
     $display("%s", LINE);
     $display("");
-    $display("PASS core_tb DEEP2=%0d MEM_LAT=%0d: %0d commits de registrador (%0d loads, %0d stores), 1 flush, %0d ciclos",
-             DEEP2, MEM_LAT, n_exp, n_ld, n_st, cyc);
+    $display("PASS core_tb DEEP2=%0d MEM_LAT=%0d: %0d commits de registrador (%0d loads, %0d stores), %0d flushes (%0d de violação), %0d ciclos",
+             DEEP2, MEM_LAT, n_exp, n_ld, n_st, n_flush, n_vflush, cyc);
     $finish;
   end
 
