@@ -92,12 +92,17 @@ acontecem na borda do relógio.
 - **RS INT:** dois seletores independentes. O da ALU só considera entradas com
   `fu_of(op) == FU_ALU`; o da Branch Unit só considera `FU_BRANCH`. Como
   disputam conjuntos disjuntos de entradas, não há cascata.
-- **RS MEM:** um seletor, para a AGU.
+- **RS MEM:** um seletor, para a única AGU do core (decisão 17). Ela emite
+  um acesso por ciclo: **loads primeiro** e, entre dois loads (ou entre dois
+  stores), o **mais antigo** pelo `age` (`age_is_younger`). Loads costumam
+  abrir cadeias de dependência, por isso passam à frente. A ordem não afeta a
+  correção: o store buffer e o load buffer aceitam qualquer ordem de execução
+  (decisão 17).
 - Uma entrada está **pronta** quando `busy && src1_ready && src2_ready`, com os
   bits de pronto do começo do ciclo. Uma fonte que acorda num ciclo só pode
   ser emitida no ciclo seguinte.
-- Política: entre as prontas, a de **menor índice**. As entradas já chegam com
-  o `age` do ROB; trocar para a **mais antiga** é o item 1.
+- Política da RS INT: entre as prontas, a de **menor índice**. As entradas já
+  chegam com o `age` do ROB; trocar para a **mais antiga** é o item 1.
 - O seletor só emite se a FU estiver livre (`req_ready = 1`). Na transferência,
   a entrada volta a `busy = 0`.
 - **Leitura dos operandos:** no ciclo da emissão, as tags das fontes da
@@ -112,7 +117,9 @@ acontecem na borda do relógio.
   leitura acima; os demais campos (`op`, `imm`, `use_imm`, `pc`,
   `dst_tag`, `wr_en`, `age`, `pred_taken`, `pred_target`) são copiados. Na RS
   MEM, os campos que a entrada não tem (`use_imm`, `pc`, `pred_*`) vão em zero;
-  a AGU ignora `use_imm` (página Execute).
+  a AGU ignora `use_imm` (página Execute). Os campos `lsq_idx` e `color` da
+  entrada MEM (decisão 17) não cabem no `fu_req_t` e saem ao lado dele, por
+  `agu_req_lsq_idx` e `agu_req_color`.
 
 ### 4. Contagem de livres
 
@@ -238,7 +245,8 @@ seletores ou multiplexadores largos.
    wiki isso segue em aberto (Home e decisão 15): precisa de aprovação do
    grupo e de um registro em `Decisoes-de-Projeto`. O `rs_int` não depende
    do tamanho (parâmetro `ENTRIES`).
-1. **Seleção pela mais antiga.** O `age` agora chega do ROB (`rob_age`,
+1. **Seleção pela mais antiga** (RS INT; a RS MEM já seleciona pelo `age`,
+   com loads primeiro). O `age` agora chega do ROB (`rob_age`,
    item 3 do `Dispatch.md`, resolvido), então a seleção pode deixar de ser
    pela posição na RS. Falta decidir se vale o custo: comparar idades
    (`age_is_younger`) entre as prontas é mais lento que achar o menor
@@ -252,7 +260,9 @@ seletores ou multiplexadores largos.
 3. **Modelo de flush** (item 6 do `Dispatch.md`). Com flush seletivo, a RS
    recebe `flush_age` e zera só as entradas mais novas que ele (usando
    `age_is_younger`), o que depende do item 1.
-4. **Ordem na RS MEM.** Sem uma fila de loads e stores, um load não pode
+4. ~~**Ordem na RS MEM.**~~ **Resolvido pela decisão 17:** loads e stores
+   saem fora de ordem, e o store buffer e o load buffer garantem a ordem de
+   memória (forwarding, espera e checagem de violação). Texto original: sem uma fila de loads e stores, um load não pode
    passar à frente de um store mais antigo ao mesmo endereço, e a seleção
    pela posição não respeita a ordem do programa. Proposta para a primeira
    versão: a RS MEM emite **em ordem de programa**, como a fila de endereços

@@ -35,9 +35,24 @@ package execute_pkg;
   // is the single place to change -- TAG_W follows.
   parameter int unsigned PRF_ENTRIES = 64;
 
+  // Store buffer and load buffer sizes (wiki decision 17, P6 values). Each
+  // load and store reserves an entry at dispatch and carries its index, plus
+  // the wrap bit, through the RS MEM and the AGU to the Memory (wiki Memory.md,
+  // "Alocação no dispatch: interface"). The color of a load is the store buffer
+  // index of the last store allocated before it. These types only travel on
+  // side ports; uop_t, fu_req_t and fu_resp_t do not carry them.
+  parameter int unsigned SB_ENTRIES = 12;
+  parameter int unsigned LB_ENTRIES = 16;
+  localparam int unsigned SB_PTR_W  = $clog2(SB_ENTRIES) + 1;  // index + wrap bit
+  localparam int unsigned LB_PTR_W  = $clog2(LB_ENTRIES) + 1;
+  localparam int unsigned LSQ_IDX_W = (SB_PTR_W > LB_PTR_W) ? SB_PTR_W : LB_PTR_W;
+
   typedef logic [XLEN-1:0]  xlen_t;
   typedef logic [REG_W-1:0] reg_t;   // architectural register number
   typedef logic [AGE_W-1:0] age_t;
+  typedef logic [LSQ_IDX_W-1:0] lsq_idx_t;  // store buffer or load buffer entry
+  typedef logic [SB_PTR_W-1:0]  sb_ptr_t;   // store buffer entry: a load's color
+  typedef logic [LB_PTR_W-1:0]  lb_ptr_t;   // load buffer entry
 
   localparam int unsigned TAG_W = $clog2(PRF_ENTRIES);
   typedef logic [TAG_W-1:0] tag_t;   // physical register (rename tag)
@@ -189,6 +204,39 @@ package execute_pkg;
   // make this comparison wrap the wrong way and the selective flush would
   // kill the wrong instructions.
   // ---------------------------------------------------------------------
+  // Store buffer and load buffer pointers: index counted modulo *_ENTRIES
+  // (12 is not a power of 2), and a wrap bit that flips on every wrap.
+  // n must be smaller than the number of entries.
+  function automatic sb_ptr_t sb_ptr_add(input sb_ptr_t p, input int unsigned n);
+    int unsigned i;
+    logic        w;
+    i = int'(p[SB_PTR_W-2:0]) + n;
+    w = p[SB_PTR_W-1];
+    if (i >= SB_ENTRIES) begin
+      i = i - SB_ENTRIES;
+      w = ~w;
+    end
+    return {w, (SB_PTR_W-1)'(i)};
+  endfunction
+
+  // The entry before p (the last store allocated before a load: its color).
+  function automatic sb_ptr_t sb_ptr_prev(input sb_ptr_t p);
+    if (p[SB_PTR_W-2:0] == '0) return {~p[SB_PTR_W-1], (SB_PTR_W-1)'(SB_ENTRIES - 1)};
+    return {p[SB_PTR_W-1], p[SB_PTR_W-2:0] - 1'b1};
+  endfunction
+
+  function automatic lb_ptr_t lb_ptr_add(input lb_ptr_t p, input int unsigned n);
+    int unsigned i;
+    logic        w;
+    i = int'(p[LB_PTR_W-2:0]) + n;
+    w = p[LB_PTR_W-1];
+    if (i >= LB_ENTRIES) begin
+      i = i - LB_ENTRIES;
+      w = ~w;
+    end
+    return {w, (LB_PTR_W-1)'(i)};
+  endfunction
+
   function automatic logic age_is_younger(input age_t a, input age_t b);
     logic signed [AGE_W-1:0] diff;
     diff = a - b;

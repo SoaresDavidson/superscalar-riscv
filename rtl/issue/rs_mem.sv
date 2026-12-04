@@ -1,11 +1,15 @@
 // Reservation station MEM: holds load and store instructions until both
-// sources are ready, then issues at most one per cycle to the AGU.
-// Spec: docs/rs/RS.md.
+// sources are ready, then issues at most one per cycle to the AGU, the only
+// one in the core (wiki decision 17). Spec: docs/rs/RS.md.
 //
 // Same organization as rs_int (tags only, operands read at issue), with a
-// single selector. Loads use src1 (base); stores use src1 (base) and src2
-// (data), and issue only with both ready. A load's src2 is x0, ready from
-// Dispatch, so the same readiness rule covers both.
+// single selector: loads first, and among loads (or among stores) the oldest
+// by age. Loads often start dependence chains, so they go ahead; the order
+// does not affect correctness (the store buffer and the load buffer accept
+// any order). The entry's store/load buffer index and color leave beside
+// agu_req, on agu_req_lsq_idx/agu_req_color. Loads use src1 (base); stores
+// use src1 (base) and src2 (data), and issue only with both ready. A load's
+// src2 is x0, ready from Dispatch, so the same readiness rule covers both.
 module rs_mem
   import execute_pkg::*;
   import dispatch_pkg::*;
@@ -34,6 +38,8 @@ module rs_mem
     output logic                       agu_req_valid,
     input  logic                       agu_req_ready,
     output fu_req_t                    agu_req,
+    output lsq_idx_t                   agu_req_lsq_idx,  // side fields of agu_req:
+    output sb_ptr_t                    agu_req_color,    // store/load buffer entry, color
     output logic [1:0][TAG_W-1:0]      agu_read_tag,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [1:0]                 agu_read_valid,  // always 1 at issue, see RS.md
@@ -50,14 +56,18 @@ module rs_mem
   // q[i].field with a variable index).
   logic [ENTRIES-1:0] busy;
   logic [ENTRIES-1:0] rdy;
+  logic [ENTRIES-1:0] ld;    // the entry holds a load
+  age_t               age [ENTRIES];
 
   for (genvar i = 0; i < ENTRIES; i++) begin : g_entry
     /* verilator lint_off UNUSEDSIGNAL */
-    rs_mem_entry_t e;   // only busy and ready bits are read here
+    rs_mem_entry_t e;   // only busy, ready, op and age are read here
     /* verilator lint_on UNUSEDSIGNAL */
     assign e          = q[i];
     assign busy[i]    = e.busy;
     assign rdy[i]     = e.busy && e.src1_ready && e.src2_ready;
+    assign ld[i]      = is_load(e.op);
+    assign age[i]     = e.age;
   end
 
   // Free entries at the start of the cycle. Entries freed by an issue in this
@@ -103,9 +113,11 @@ module rs_mem
   end
 
   // ---------------------------------------------------------------------------
-  // Select and issue: one selector (the AGU), lowest ready index first. The loop
-  // runs downward so the last match (the lowest index) wins. Ready bits are
-  // registered, so an entry woken in this cycle issues in the next one.
+  // Select and issue: one selector (the AGU). A ready load beats a ready
+  // store; between two of the same kind, the older wins. The loop has no
+  // break: an entry replaces the best so far when it beats it, so the winner
+  // is left at the end. Ready bits are registered, so an entry woken in this
+  // cycle issues in the next one.
   // ---------------------------------------------------------------------------
   logic             found;
   logic [IDX_W-1:0] idx;
@@ -113,9 +125,13 @@ module rs_mem
   always_comb begin
     found = 1'b0;
     idx   = '0;
-    for (int i = ENTRIES - 1; i >= 0; i--) begin
-      if (rdy[i]) begin found = 1'b1; idx = IDX_W'(i); end
-    end
+    for (int i = 0; i < ENTRIES; i++)
+      if (rdy[i] && (!found ||
+                     (ld[i] && !ld[idx]) ||
+                     (ld[i] == ld[idx] && age_is_younger(age[idx], age[i])))) begin
+        found = 1'b1;
+        idx   = IDX_W'(i);
+      end
   end
 
   rs_mem_entry_t sa;   // selected entry
@@ -139,6 +155,11 @@ module rs_mem
 
   assign agu_read_tag[0] = sa.src1_tag;
   assign agu_read_tag[1] = sa.src2_tag;
+
+  // Memory side fields (wiki decision 17), beside agu_req: fu_req_t has no
+  // field for them. Valid with agu_req_valid.
+  assign agu_req_lsq_idx = sa.lsq_idx;
+  assign agu_req_color   = sa.color;
 
   // No request during flush: the selected instruction is on the wrong path.
   assign agu_req_valid = found && !flush;

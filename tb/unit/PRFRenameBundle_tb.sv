@@ -43,8 +43,8 @@ module PRFRenameBundle_tb;
             rs1_dep[k] = '0;
             rs2_dep[k] = '0;
             rd_dep[k]  = '0;
-            for (int i = 0; i < k; i++)  // i crescente: vale o escritor mais próximo
-                if (slot_valid[i] && writes_rd[i] && rd[i] != 0) begin
+            for (int i = 0; i < W; i++)  // i crescente: vale o escritor mais próximo
+                if (i < k && slot_valid[i] && writes_rd[i] && rd[i] != 0) begin
                     if (rs1[k] == rd[i]) rs1_dep[k] = W'(1) << i;
                     if (rs2[k] == rd[i]) rs2_dep[k] = W'(1) << i;
                     if (rd[k] == rd[i]) rd_dep[k] = W'(1) << i;
