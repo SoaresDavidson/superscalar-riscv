@@ -156,32 +156,7 @@ module load_buffer
     assign viol_age   = sx_age;
 
     // ---------------------------------------------------------------------------
-    // Reissue: the oldest ready load (no break: an entry replaces the best so
-    // far when the best is younger than it)
-    // ---------------------------------------------------------------------------
-    logic        reissue_found;
-    logic [31:0] reissue_best;
-
-    always_comb begin
-        reissue_found = 1'b0;
-        reissue_best  = 0;
-        for (int i = 0; i < N; i++)
-        if (ent_reissue[i] && (!reissue_found || age_is_younger(ent_age[reissue_best], ent_age[i]))) begin
-            reissue_found = 1'b1;
-            reissue_best  = i;
-        end
-    end
-
-    assign reissue_valid   = reissue_found && !flush;
-    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (reissue_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(reissue_best)});
-    assign reissue_addr    = ent_addr[reissue_best];
-    assign reissue_op      = exec_op_t'(ent_op[reissue_best]);
-    assign reissue_color   = ent_color[reissue_best];
-    assign reissue_dst_tag = ent_dst_tag[reissue_best];
-    assign reissue_age     = ent_age[reissue_best];
-
-    // ---------------------------------------------------------------------------
-    // Update
+    // Reservations and commits of this cycle
     // ---------------------------------------------------------------------------
     logic [31:0] n_alloc, n_commit;
     always_comb begin
@@ -193,6 +168,108 @@ module load_buffer
         end
     end
 
+    // ---------------------------------------------------------------------------
+    // Reissue: the oldest ready load, picked with an age matrix.
+    //
+    // Entries are reserved in program order, so the oldest ready load is the one
+    // reserved first; ent_age (written later, at execution) is not needed to
+    // pick it. ent_older holds, for every pair i < j, "entry i is older than
+    // entry j" (entry j is older than entry i when it is 0): N*(N-1)/2 bits,
+    // flattened as ent_older[i*N+j]. A reservation writes every bit of its
+    // entry: older than nothing already in the buffer, and among the entries
+    // reserved in the same cycle, the lower slot is older. Commit and flush
+    // leave the bits alone: a free entry's bits are stale, never read by the
+    // selection (ent_reissue masks them), and rewritten when it is reserved.
+    // Selection is one AND per entry, with no comparison of ages.
+    // ---------------------------------------------------------------------------
+    localparam int SLOT_W = $clog2(W) + 1;
+
+    logic ent_older[N*N];  // only [i*N+j] with i < j is used
+
+    logic [LB_PTR_W-2:0] slot_ent[W];  // entry each bundle slot would reserve
+    for (genvar s = 0; s < W; s++) begin : g_slot
+        assign slot_ent[s] = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_add(tail, s)));
+    end
+
+    logic ent_res_now[N];  // reserved this cycle
+    logic [SLOT_W-1:0] ent_res_slot[N];  // its slot in the bundle
+
+    always_comb begin
+        for (int e = 0; e < N; e++) begin
+            ent_res_now[e]  = 1'b0;
+            ent_res_slot[e] = '0;
+        end
+        for (int s = 0; s < W; s++)
+        if (!flush && (s < n_alloc)) begin
+            ent_res_now[slot_ent[s]]  = 1'b1;
+            ent_res_slot[slot_ent[s]] = SLOT_W'(s);
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            for (int i = 0; i < N; i++)
+            for (int j = 0; j < N; j++) if (i < j) ent_older[i*N+j] <= 1'b0;
+        end else begin
+            for (int i = 0; i < N; i++)
+            for (int j = 0; j < N; j++)
+            if (i >= j) begin
+                // unused: the pair is kept once, at [min*N+max]
+            end else if (ent_res_now[j] && (!ent_res_now[i] || ent_res_slot[i] < ent_res_slot[j]))
+                ent_older[i*N+j] <= 1'b1;  // j is the younger one
+            else if (ent_res_now[i]) ent_older[i*N+j] <= 1'b0;  // i is the younger one
+        end
+    end
+
+    logic reissue_win[N];  // one-hot: the oldest entry ready for reissue
+    always_comb begin
+        for (int i = 0; i < N; i++) begin
+            reissue_win[i] = ent_reissue[i];
+            for (int j = 0; j < N; j++)
+            if (j != i && ent_reissue[j] && !((i < j) ? ent_older[i*N+j] : !ent_older[j*N+i]))
+                reissue_win[i] = 1'b0;
+        end
+    end
+
+    // One-hot AND-OR mux of the winner's fields.
+    logic                         reissue_found;
+    logic [         LB_PTR_W-2:0] reissue_best;
+    xlen_t                        rs_addr;
+    logic [$bits(exec_op_t)-1:0]  rs_op;
+    sb_ptr_t                      rs_color;
+    tag_t                         rs_dst_tag;
+    age_t                         rs_age;
+
+    always_comb begin
+        reissue_found = 1'b0;
+        reissue_best  = '0;
+        rs_addr       = '0;
+        rs_op         = '0;
+        rs_color      = '0;
+        rs_dst_tag    = '0;
+        rs_age        = '0;
+        for (int i = 0; i < N; i++) begin
+            reissue_found = reissue_found | reissue_win[i];
+            reissue_best  = reissue_best | ({(LB_PTR_W - 1) {reissue_win[i]}} & (LB_PTR_W - 1)'(i));
+            rs_addr       = rs_addr | ({XLEN{reissue_win[i]}} & ent_addr[i]);
+            rs_op         = rs_op | ({$bits(exec_op_t) {reissue_win[i]}} & ent_op[i]);
+            rs_color      = rs_color | ({SB_PTR_W{reissue_win[i]}} & ent_color[i]);
+            rs_dst_tag    = rs_dst_tag | ({$bits(tag_t) {reissue_win[i]}} & ent_dst_tag[i]);
+            rs_age        = rs_age | ({$bits(age_t) {reissue_win[i]}} & ent_age[i]);
+        end
+    end
+
+    assign reissue_valid   = reissue_found && !flush;
+    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (int'(reissue_best) < lb_ptr_idx(head)), reissue_best});
+    assign reissue_addr    = rs_addr;
+    assign reissue_op      = exec_op_t'(rs_op);
+    assign reissue_color   = rs_color;
+    assign reissue_dst_tag = rs_dst_tag;
+    assign reissue_age     = rs_age;
+
+    // ---------------------------------------------------------------------------
+    // Update
+    // ---------------------------------------------------------------------------
     lb_ptr_t head_next;
     assign head_next = lb_ptr_add(head, n_commit);
 

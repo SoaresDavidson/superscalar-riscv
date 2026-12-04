@@ -102,9 +102,19 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
   o load já fica pronto para reemissão.
 - Um load *esperando* só acorda com o store certo: `ret_idx` precisa casar com
   índice e bit de volta.
-- A reemissão oferece o load pronto mais antigo (pelo `age`). Aceito, ele volta
+- A reemissão oferece o load pronto mais antigo. Aceito, ele volta
   a *reservada* até executar de novo pela porta de execução. Nada é oferecido
   no ciclo do flush.
+- "Mais antigo" é o reservado primeiro: o buffer é alocado em ordem de
+  programa, então essa ordem coincide com o `age`. A escolha usa uma matriz de
+  idade, sem subtração de `age`: um bit por par de entradas (`N*(N-1)/2`, 120
+  para 16 entradas), "a entrada i é mais antiga que a j". A reserva de uma
+  entrada escreve todos os pares dela: é mais nova que toda entrada já no
+  buffer e, no mesmo ciclo, o slot menor é o mais antigo. Commit e flush não
+  mexem na matriz; os bits de uma entrada livre ficam velhos, a seleção os
+  ignora (só olha entradas prontas) e a próxima reserva os reescreve. A
+  vencedora é `pronta[i] & AND_j(!pronta[j] | mais_antiga[i][j])`, um one-hot
+  que escolhe as saídas `reissue_*` por AND-OR.
 - A violação compara o store que executa com os loads *finished* mais novos
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.
@@ -200,10 +210,11 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 
 ## Teste
 
-`tb/unit/load_buffer_tb.sv` (54 verificações), casos L1 a L12: reset,
+`tb/unit/load_buffer_tb.sv` (67 verificações), casos L1 a L12: reset,
 reserva, execução (memória, forwarding, cobertura parcial), acordar e
 reemitir, store que sai no ciclo em que o load decide esperar, bit de volta no
-acordar, reemissão pelo mais antigo, violação (idade, bytes, volta do `age`,
+acordar, reemissão pelo mais antigo (fora de ordem de execução, depois da
+volta do anel e depois de commit e flush seguidos de novas reservas), violação (idade, bytes, volta do `age`,
 load esperando), violação com o load do mesmo ciclo, commit, flush e buffer
 cheio. Seis mutações do RTL fazem o teste falhar: sem a checagem do load do
 mesmo ciclo, reemissão por índice, sem o caso do store que sai no mesmo ciclo,

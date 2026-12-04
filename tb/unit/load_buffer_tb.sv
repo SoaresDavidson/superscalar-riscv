@@ -275,17 +275,88 @@ module load_buffer_tb;
     leave(sb(1'b1, 5));
     chk(reissue_valid === 1'b1, "the right store: woken");
 
-    // L7: two waiting loads wake together; the older (by age) is offered
-    // first, even at a higher entry index.
-    cur = "L7 oldest first";
+    // L7: waiting loads that wake together are offered oldest first. The
+    // buffer is allocated in program order, so "oldest" is the one reserved
+    // first (the age the load carries agrees with it in the core).
+    //   a. three loads, woken together, executed out of order.
+    //   b. after the ring wraps: entry 15 is older than entries 0 and 1.
+    //   c. after commit and flush, new reservations reuse entries whose old
+    //      order was the opposite.
+    cur = "L7a oldest first";
     do_reset();
-    alloc(2);
-    exec(lb(1'b0, 0), 64'h8040, AGU_LD, 8'd51, 6'd7, 2, sb(1'b0, 1));   // younger, entry 0
-    exec(lb(1'b0, 1), 64'h8048, AGU_LD, 8'd50, 6'd8, 2, sb(1'b0, 1));   // older,   entry 1
+    alloc(3);
+    exec(lb(1'b0, 2), 64'h8050, AGU_LD, 8'd52, 6'd9, 2, sb(1'b0, 1));   // youngest
+    exec(lb(1'b0, 0), 64'h8040, AGU_LD, 8'd50, 6'd7, 2, sb(1'b0, 1));   // oldest
+    exec(lb(1'b0, 1), 64'h8048, AGU_LD, 8'd51, 6'd8, 2, sb(1'b0, 1));
     leave(sb(1'b0, 1));
-    chk(reissue_valid === 1'b1 && reissue_age === 8'd50 && reissue_idx === lb(1'b0, 1), "the older first");
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd50 && reissue_idx === lb(1'b0, 0)
+        && reissue_addr === 64'h8040 && reissue_dst_tag === 6'd7, "the oldest first");
     tick();
-    chk(reissue_valid === 1'b1 && reissue_age === 8'd51 && reissue_idx === lb(1'b0, 0), "then the younger");
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd51 && reissue_idx === lb(1'b0, 1)
+        && reissue_addr === 64'h8048 && reissue_dst_tag === 6'd8, "then the middle one");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd52 && reissue_idx === lb(1'b0, 2)
+        && reissue_addr === 64'h8050 && reissue_dst_tag === 6'd9, "then the youngest");
+    tick();
+    chk(reissue_valid === 1'b0, "each offered once");
+
+    cur = "L7b oldest first after wrap";
+    do_reset();
+    for (int k = 0; k < 5; k++) alloc(3);   // entries 0..14
+    ld_commit = 3'b111;
+    for (int k = 0; k < 4; k++) tick();     // commit 0..11
+    ld_commit = 3'b011;
+    tick();                                 // commit 12, 13: head at 14
+    ld_commit = '0;
+    alloc(3);                               // entries 15, 0, 1 in one bundle
+    chk(lb_tail === lb(1'b1, 2), "tail wrapped");
+    exec(lb(1'b1, 1), 64'h8068, AGU_LD, 8'd103, 6'd13, 2, sb(1'b0, 2));
+    exec(lb(1'b1, 0), 64'h8060, AGU_LD, 8'd102, 6'd12, 2, sb(1'b0, 2));
+    exec(lb(1'b0, 15), 64'h8058, AGU_LD, 8'd101, 6'd11, 2, sb(1'b0, 2));
+    exec(lb(1'b0, 14), 64'h8070, AGU_LD, 8'd100, 6'd10, 0, '0);  // oldest, finished
+    leave(sb(1'b0, 2));
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 15) && reissue_age === 8'd101,
+        "entry 15, before the wrap, first");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b1, 0) && reissue_age === 8'd102,
+        "then entry 0 of the next lap");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b1, 1) && reissue_age === 8'd103,
+        "then entry 1");
+    tick();
+    chk(reissue_valid === 1'b0, "each offered once");
+
+    cur = "L7c oldest first after commit and flush";
+    do_reset();
+    alloc(3);                               // entries 0, 1, 2
+    alloc(1);                               // entry 3
+    ld_commit = 3'b011;                     // commit 0, 1 ...
+    flush     = 1'b1;                       // ... and flush 2, 3: tail back to 2
+    tick();
+    flush     = 1'b0;
+    ld_commit = '0;
+    chk(lb_tail === lb(1'b0, 2) && lb_free === LB_CNT_W'(16), "empty, tail at entry 2");
+    alloc(1);                               // entry 2
+    alloc(3);                               // entries 3, 4, 5
+    // Wake 5 and 3 first: 3 is older.
+    exec(lb(1'b0, 5), 64'h8098, AGU_LD, 8'd113, 6'd17, 2, sb(1'b0, 4));
+    exec(lb(1'b0, 3), 64'h8088, AGU_LD, 8'd111, 6'd15, 2, sb(1'b0, 4));
+    exec(lb(1'b0, 2), 64'h8080, AGU_LD, 8'd110, 6'd14, 2, sb(1'b0, 6));
+    exec(lb(1'b0, 4), 64'h8090, AGU_LD, 8'd112, 6'd16, 2, sb(1'b0, 6));
+    reissue_ready = 1'b0;
+    leave(sb(1'b0, 4));
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 3) && reissue_age === 8'd111,
+        "3 is older than 5");
+    leave(sb(1'b0, 6));                     // now 2, 3, 4, 5 are all ready
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 2) && reissue_age === 8'd110,
+        "2, reserved alone before the bundle, is the oldest");
+    reissue_ready = 1'b1;
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 3), "then 3");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 4), "then 4");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_idx === lb(1'b0, 5), "then 5");
     tick();
     chk(reissue_valid === 1'b0, "each offered once");
 
