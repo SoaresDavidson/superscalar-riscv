@@ -450,12 +450,12 @@ module dispatch_tb;
     chk(er.old_tag === TAG_W'(52),    "add: old_tag (slot 2), freed at commit");
     chk(rob_uop === dec_uop,          "rob_uop repeats the bundle for the ROB");
 
-    // L1: sw, lw, sd. The stores take store buffer entries 10 and 11 in
+    // L1: sw, lw, sd. The stores take the last two store buffer entries in
     // program order; the load takes load buffer entry 3, and its color is
     // the store of slot 0 (the last store allocated before it).
     cur = "L1 indices and color";
     env_all_free();
-    sb_tail    = sb(1'b0, 10);
+    sb_tail    = sb(1'b0, SB_ENTRIES - 2);
     lb_tail    = lb(1'b0, 3);
     dec_uop[0] = i_sw(5'd6, 5'd5);
     dec_uop[1] = i_lw(5'd7, 5'd5);
@@ -465,31 +465,31 @@ module dispatch_tb;
     chk(sb_alloc  === 3'b101,      "the two stores reserve store buffer entries");
     chk(lb_alloc  === 3'b010,      "the load reserves a load buffer entry");
     em = mem_at(0);
-    chk(em.lsq_idx === sb(1'b0, 10), "sw: store buffer entry = sb_tail");
+    chk(em.lsq_idx === sb(1'b0, SB_ENTRIES - 2), "sw: store buffer entry = sb_tail");
     em = mem_at(1);
     chk(em.lsq_idx === lb(1'b0, 3),  "lw: load buffer entry = lb_tail");
-    chk(em.color   === sb(1'b0, 10), "lw: color = the store of slot 0");
+    chk(em.color   === sb(1'b0, SB_ENTRIES - 2), "lw: color = the store of slot 0");
     em = mem_at(2);
-    chk(em.lsq_idx === sb(1'b0, 11), "sd: next store buffer entry");
+    chk(em.lsq_idx === sb(1'b0, SB_ENTRIES - 1), "sd: next store buffer entry");
 
-    // L2: the store buffer index wraps from 11 to 0 and the wrap bit flips;
-    // the load buffer, with 16 entries, wraps from 15 to 0.
+    // L2: the store buffer index wraps from its last entry to 0 and the wrap
+    // bit flips; the load buffer wraps the same way.
     cur = "L2 wrap of the index";
     env_all_free();
-    sb_tail    = sb(1'b0, 11);
-    lb_tail    = lb(1'b1, 15);
+    sb_tail    = sb(1'b0, SB_ENTRIES - 1);
+    lb_tail    = lb(1'b1, LB_ENTRIES - 1);
     dec_uop[0] = i_sd(5'd6, 5'd5);
     dec_uop[1] = i_ld(5'd7, 5'd5);
     dec_uop[2] = i_sd(5'd8, 5'd5);
     #1;
     em = mem_at(0);
-    chk(em.lsq_idx === sb(1'b0, 11), "first store: entry 11");
+    chk(em.lsq_idx === sb(1'b0, SB_ENTRIES - 1), "first store: last entry");
     em = mem_at(1);
-    chk(em.lsq_idx === lb(1'b1, 15), "load: load buffer entry 15");
-    chk(em.color   === sb(1'b0, 11), "load: color = entry 11");
+    chk(em.lsq_idx === lb(1'b1, LB_ENTRIES - 1), "load: last load buffer entry");
+    chk(em.color   === sb(1'b0, SB_ENTRIES - 1), "load: color = last store buffer entry");
     em = mem_at(2);
     chk(em.lsq_idx === sb(1'b1, 0),  "second store: wraps to entry 0, wrap bit flipped");
-    lb_tail    = lb(1'b1, 15);
+    lb_tail    = lb(1'b1, LB_ENTRIES - 1);
     dec_uop[0] = i_ld(5'd6, 5'd5);
     dec_uop[1] = i_ld(5'd7, 5'd5);
     dec_uop[2] = i_add(5'd8, 5'd1, 5'd2);
@@ -498,22 +498,22 @@ module dispatch_tb;
     chk(em.lsq_idx === lb(1'b0, 0),  "second load: load buffer wraps to 0, wrap bit flipped");
 
     // L3: a load with no store before it in the bundle: its color is the entry
-    // before sb_tail, across the wrap (entry 0 -> entry 11, wrap bit back).
+    // before sb_tail, across the wrap (entry 0 -> last entry, wrap bit back).
     cur = "L3 color across the wrap";
     env_all_free();
     sb_tail    = sb(1'b1, 0);
-    lb_tail    = lb(1'b0, 7);
+    lb_tail    = lb(1'b0, LB_ENTRIES - 2);
     dec_uop[0] = i_ld(5'd6, 5'd5);
     dec_uop[1] = i_sd(5'd7, 5'd5);
     dec_uop[2] = i_lw(5'd8, 5'd5);
     #1;
     em = mem_at(0);
-    chk(em.lsq_idx === lb(1'b0, 7),  "first load: lb_tail");
-    chk(em.color   === sb(1'b0, 11), "first load: color = entry before sb_tail");
+    chk(em.lsq_idx === lb(1'b0, LB_ENTRIES - 2),  "first load: lb_tail");
+    chk(em.color   === sb(1'b0, SB_ENTRIES - 1), "first load: color = entry before sb_tail");
     em = mem_at(1);
     chk(em.lsq_idx === sb(1'b1, 0),  "store: sb_tail");
     em = mem_at(2);
-    chk(em.lsq_idx === lb(1'b0, 8),  "second load: next load buffer entry");
+    chk(em.lsq_idx === lb(1'b0, LB_ENTRIES - 1),  "second load: next load buffer entry");
     chk(em.color   === sb(1'b1, 0),  "second load: color = the store of slot 1");
 
     // L4: store buffer short (1 entry for 2 stores): the bundle waits, nothing
@@ -557,11 +557,11 @@ module dispatch_tb;
     dec_uop[0] = i_invalid(AGU_SD);
     dec_uop[1] = i_invalid(AGU_LD);
     dec_uop[2] = i_sd(5'd8, 5'd5);
-    sb_tail    = sb(1'b0, 4);
+    sb_tail    = sb(1'b0, 2);
     #1;
     chk(sb_alloc === 3'b100 && lb_alloc === 3'b000, "only the valid store reserves");
     em = mem_at(2);
-    chk(em.lsq_idx === sb(1'b0, 4), "the valid store takes sb_tail: invalid slots do not count");
+    chk(em.lsq_idx === sb(1'b0, 2), "the valid store takes sb_tail: invalid slots do not count");
 
     // L7: flush: nothing is reserved.
     cur = "L7 flush";

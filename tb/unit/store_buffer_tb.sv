@@ -171,7 +171,7 @@ module store_buffer_tb;
     // S1: after reset the buffer is empty.
     cur = "S1 reset";
     do_reset();
-    chk(sb_free   === SB_CNT_W'(12), "12 free entries");
+    chk(sb_free   === SB_CNT_W'(SB_ENTRIES), "every entry free");
     chk(sb_tail   === sb(1'b0, 0),   "tail at entry 0");
     chk(sb_empty  === 1'b1,          "empty");
     chk(wr_valid  === 1'b0,          "no write");
@@ -183,17 +183,21 @@ module store_buffer_tb;
     do_reset();
     sb_alloc = 3'b111;
     settle();
-    chk(sb_free === SB_CNT_W'(12), "free counts the start of the cycle");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES), "free counts the start of the cycle");
     tick();
     sb_alloc = '0;
-    chk(sb_free  === SB_CNT_W'(9), "three reserved");
+    chk(sb_free  === SB_CNT_W'(SB_ENTRIES - 3), "three reserved");
     chk(sb_tail  === sb(1'b0, 3),  "tail after the three");
     chk(sb_empty === 1'b0,         "not empty");
     chk(wr_valid === 1'b0,         "reserved entries never write");
+    // The buffer has room for only a few entries, so the mask test starts from
+    // a buffer with one reservation (tail at entry 1).
+    do_reset();
+    alloc(1);
     sb_alloc = 3'b101;             // two stores, in slots 0 and 2
     tick();
     sb_alloc = '0;
-    chk(sb_tail === sb(1'b0, 5) && sb_free === SB_CNT_W'(7), "the mask counts, not the slot positions");
+    chk(sb_tail === sb(1'b0, 3) && sb_free === SB_CNT_W'(SB_ENTRIES - 3), "the mask counts, not the slot positions");
 
     // S3: three stores execute out of order (2, 0, 1) but write in program
     // order. A commit and a write of the previous store happen in one cycle.
@@ -217,7 +221,7 @@ module store_buffer_tb;
     expect_wr(64'h8010, 64'h2222, 8'hFF, sb(1'b0, 2), "entry 2 last");
     tick();
     chk(wr_valid === 1'b0 && sb_empty === 1'b1, "all written, empty");
-    chk(sb_free === SB_CNT_W'(12), "all free");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES), "all free");
 
     // S4: data lane, address and strobe for each size and offset.
     cur = "S4 write format";
@@ -245,7 +249,7 @@ module store_buffer_tb;
     chk(wr_valid === 1'b1 && ret_valid === 1'b0, "offered, not taken");
     tick();
     chk(wr_valid === 1'b1 && wr_addr === 64'h8020, "still offered, same write");
-    chk(sb_free === SB_CNT_W'(11), "the entry is still in use");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES - 1), "the entry is still in use");
     wr_ready = 1'b1;
     settle();
     chk(ret_valid === 1'b1 && ret_idx === sb(1'b0, 0), "taken now");
@@ -265,11 +269,11 @@ module store_buffer_tb;
     store(sb(1'b0, 2), 64'h8040, 64'hA2, AGU_SD);        // entry 3 stays reserved
     commit();
     commit();
-    chk(sb_free === SB_CNT_W'(8), "four in use");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES - 4), "four in use");
     flush = 1'b1;
     tick();
     flush = 1'b0;
-    chk(sb_free === SB_CNT_W'(10), "the two completed stay");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES - 2), "the two completed stay");
     chk(sb_tail === sb(1'b0, 2),   "tail back to the completed boundary");
     wr_ready = 1'b1;
     settle();
@@ -297,7 +301,7 @@ module store_buffer_tb;
     tick();
     st_commit = '0;
     flush     = 1'b0;
-    chk(sb_free === SB_CNT_W'(11), "the store committed in the flush cycle stays");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES - 1), "the store committed in the flush cycle stays");
     chk(sb_tail === sb(1'b0, 1),   "tail right after it");
     fw_addr  = 64'h8050;
     fw_op    = AGU_LD;
@@ -324,31 +328,32 @@ module store_buffer_tb;
     fw_color = sb(1'b0, 0);
     settle();
     chk(fw_match === 1'b0, "a reserved entry is not visible to the search");
-    chk(sb_free === SB_CNT_W'(11) && wr_valid === 1'b0, "reserved, no write");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES - 1) && wr_valid === 1'b0, "reserved, no write");
     flush = 1'b1;
     tick();
     flush = 1'b0;
     chk(sb_empty === 1'b1, "the trap flush frees it");
 
-    // S9: twelve reservations fill the buffer; it empties back.
+    // S9: SB_ENTRIES reservations fill the buffer; it empties back.
     cur = "S9 full";
     do_reset();
-    alloc(3); alloc(3); alloc(3); alloc(3);
+    for (int k = 0; k < SB_ENTRIES / 3; k++) alloc(3);
+    if (SB_ENTRIES % 3 != 0) alloc(SB_ENTRIES % 3);
     chk(sb_free === SB_CNT_W'(0), "full");
     chk(sb_tail === sb(1'b1, 0),  "tail wrapped to entry 0, wrap bit set");
-    for (int i = 0; i < 12; i++) store(sb(1'b0, i), 64'h8100 + 8 * i, 64'(i), AGU_SD);
-    for (int i = 0; i < 12; i++) begin
+    for (int i = 0; i < SB_ENTRIES; i++) store(sb(1'b0, i), 64'h8100 + 8 * i, 64'(i), AGU_SD);
+    for (int i = 0; i < SB_ENTRIES; i++) begin
       st_commit = 3'b001;
       settle();
       if (i > 0) expect_wr(64'h8100 + 8 * (i - 1), 64'(i - 1), 8'hFF, sb(1'b0, i - 1), "full: in order");
       tick();
     end
     st_commit = '0;
-    expect_wr(64'h8100 + 88, 64'd11, 8'hFF, sb(1'b0, 11), "full: last");
+    expect_wr(64'h8100 + 8 * (SB_ENTRIES - 1), 64'(SB_ENTRIES - 1), 8'hFF, sb(1'b0, SB_ENTRIES - 1), "full: last");
     tick();
-    chk(sb_free === SB_CNT_W'(12) && sb_empty === 1'b1, "empty again");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES) && sb_empty === 1'b1, "empty again");
 
-    // S10: the pointers wrap past entry 11 (head 11 -> 0 with the wrap bit).
+    // S10: the pointers wrap past the last entry (head N-1 -> 0 with the wrap bit).
     cur = "S10 wrap";
     // continues from S9: head = tail = {1, 0}
     alloc(3);
@@ -393,7 +398,7 @@ module store_buffer_tb;
         "color A: only A is older; it covers bytes 6..7");
     chk(fw_data[63:48] === 16'h1111, "A's data in bytes 6..7");
     // Color before A: no older store in the buffer.
-    fw_color = sb(1'b1, 11);
+    fw_color = sb(1'b1, SB_ENTRIES - 1);
     settle();
     chk(fw_match === 1'b0, "no store older than the load");
     // Color C (reserved): same answer as color B.
@@ -432,7 +437,7 @@ module store_buffer_tb;
     flush = 1'b1;              // both completed: the flush keeps both
     tick();
     flush = 1'b0;
-    chk(sb_free === SB_CNT_W'(10), "both committed in one cycle");
+    chk(sb_free === SB_CNT_W'(SB_ENTRIES - 2), "both committed in one cycle");
     wr_ready = 1'b1;
     settle();
     expect_wr(64'h8400, 64'hE0, 8'hFF, sb(1'b0, 0), "first");

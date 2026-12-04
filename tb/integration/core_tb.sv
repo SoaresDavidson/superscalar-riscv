@@ -29,9 +29,10 @@
 //      An older slow load holds the ROB head, so the stores are still in the
 //      store buffer: one load is fully covered (forwarding), another only
 //      partly (it waits for the store to leave and is reissued).
-//   5. The same pattern with 15 loads to x0 partly covered by one SB: they
-//      wait in the load buffer and fill it.
-//   6. Stores of every size, more than the store buffer holds.
+//   5. The same pattern with LB_ENTRIES - 1 loads to x0 partly covered by one
+//      SB: they wait in the load buffer and fill it.
+//   6. A slow load that holds the ROB head, then stores of every size, more
+//      than the store buffer holds.
 //   7. A long ALU chain (keeps tags and ROB rows in flight, fills RS INT).
 //   8. A misaligned LD. The exception makes the ROB flush and redirect Fetch
 //      to mtvec. The instructions behind it, loads included, are in flight
@@ -386,7 +387,7 @@ module core_tb #(
     main_prog[p++] = ADD (25, 10, 24);
     main_prog[p++] = LD  (26, 25, 0);        // BASE + 64
     main_prog[p++] = SLT (27, 13, 0);        // negative lw result < 0
-    // More loads than the load buffer holds (16 in flight before the barrier).
+    // 8 more loads, then LW x8 (the barrier below waits for all of them).
     for (int k = 0; k < 8; k++) main_prog[p++] = LD (7, 10, 40 + 8 * k);
     main_prog[p++] = LW  (8, 10, 100);
 
@@ -434,11 +435,15 @@ module core_tb #(
     main_prog[p++] = ADD (24, 10, 24);       // x24 = BASE, after x28
     main_prog[p++] = LD  (8, 24, 208);       // holds the ROB head and E2
     main_prog[p++] = SB  (19, 10, 275);
-    for (int k = 0; k < 15; k++) main_prog[p++] = LD (0, 24, 272);
+    for (int k = 0; k < LB_ENTRIES - 1; k++) main_prog[p++] = LD (0, 24, 272);
 
-    // 6. Stores of every size, 14 of them, more than the store buffer holds,
-    // behind the loads above that hold the ROB head. They write BASE + 128 to
-    // BASE + 191, which no load reads.
+    // 6. Stores of every size, 14 of them, more than the store buffer holds.
+    // The load buffer paces the loads of section 5, so by the time the stores
+    // arrive nothing older holds the ROB head and they would commit as fast as
+    // they enter, never filling the store buffer. LD x8 below reads the memory
+    // (MEM_LAT cycles) and holds the ROB head while the stores enter and wait.
+    // They write BASE + 128 to BASE + 191, which no load reads.
+    main_prog[p++] = LD  (8, 10, 216);       // holds the ROB head
     main_prog[p++] = SD  (1, 10, 128);
     main_prog[p++] = SW  (2, 10, 136);
     main_prog[p++] = SW  (3, 10, 140);
@@ -453,6 +458,7 @@ module core_tb #(
     main_prog[p++] = SH  (2, 10, 184);
     main_prog[p++] = SD  (4, 10, 128);       // overwrites the first store
     main_prog[p++] = SB  (1, 10, 191);
+    if (14 <= SB_ENTRIES) $fatal(1, "section 6 has 14 stores, SB_ENTRIES = %0d: it cannot fill the store buffer", SB_ENTRIES);
 
     // 7. A long chain, to keep tags and ROB rows in flight.
     main_prog[p++] = ADD (30, 28, 19);

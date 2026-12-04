@@ -27,6 +27,8 @@ module load_buffer_tb;
 
   localparam int W        = 3;
   localparam int LB_CNT_W = $clog2(LB_ENTRIES + 1);
+  // Entries reserved by L2 (3 + 1); the cases need at least this many entries.
+  localparam int L2_RES   = 4;
 
   // ---------------------------------------------------------------------------
   // DUT ports
@@ -185,7 +187,7 @@ module load_buffer_tb;
     // L1: after reset the buffer is empty.
     cur = "L1 reset";
     do_reset();
-    chk(lb_free    === LB_CNT_W'(16), "16 free entries");
+    chk(lb_free    === LB_CNT_W'(LB_ENTRIES), "every entry free");
     chk(lb_tail    === lb(1'b0, 0),   "tail at entry 0");
     chk(reissue_valid   === 1'b0,          "nothing to reissue");
     chk(viol_valid === 1'b0,          "no violation");
@@ -195,13 +197,13 @@ module load_buffer_tb;
     do_reset();
     lb_alloc = 3'b111;
     settle();
-    chk(lb_free === LB_CNT_W'(16), "free counts the start of the cycle");
+    chk(lb_free === LB_CNT_W'(LB_ENTRIES), "free counts the start of the cycle");
     tick();
-    lb_alloc = 3'b101;
+    lb_alloc = 3'b010;
     tick();
     lb_alloc = '0;
-    chk(lb_free === LB_CNT_W'(11), "five reserved");
-    chk(lb_tail === lb(1'b0, 5),   "tail after the five");
+    chk(lb_free === LB_CNT_W'(LB_ENTRIES - L2_RES), "four reserved");
+    chk(lb_tail === lb(L2_RES >= LB_ENTRIES, L2_RES % LB_ENTRIES), "tail after the four");
 
     // L3: three executions. No overlapping older store: reads memory, done.
     // Full cover: forwarding, done. Partial cover: waits, not done.
@@ -216,7 +218,7 @@ module load_buffer_tb;
     settle();
     chk(ex_done === 1'b1, "full cover: forwarding, the load finishes");
     tick();
-    set_ex(lb(1'b0, 2), 64'h8010, AGU_LD, 8'd12, 6'd22, 2, sb(1'b0, 4));
+    set_ex(lb(1'b0, 2), 64'h8010, AGU_LD, 8'd12, 6'd22, 2, sb(1'b0, 1));
     settle();
     chk(ex_done === 1'b0, "partial cover: the load waits");
     tick();
@@ -226,10 +228,10 @@ module load_buffer_tb;
     // L4: the store the load waits for leaves; the load is offered for
     // reissue with what it needs, held while reissue_ready = 0, then re-executes.
     cur = "L4 wakeup and reissue";
-    // continues from L3: entry 2 waits for store (0, 4)
+    // continues from L3: entry 2 waits for store (0, 1)
     leave(sb(1'b0, 3));
     chk(reissue_valid === 1'b0, "another store left: still waiting");
-    leave(sb(1'b0, 4));
+    leave(sb(1'b0, 1));
     chk(reissue_valid   === 1'b1,          "its store left: offered for reissue");
     chk(reissue_idx     === lb(1'b0, 2),   "reissue_idx: its load buffer entry");
     chk(reissue_addr    === 64'h8010,      "reissue_addr");
@@ -255,9 +257,9 @@ module load_buffer_tb;
     cur = "L5 same-cycle leave";
     do_reset();
     alloc(1);
-    set_ex(lb(1'b0, 0), 64'h8020, AGU_LD, 8'd30, 6'd5, 2, sb(1'b0, 7));
+    set_ex(lb(1'b0, 0), 64'h8020, AGU_LD, 8'd30, 6'd5, 2, sb(1'b0, 2));
     ret_valid = 1'b1;
-    ret_idx   = sb(1'b0, 7);
+    ret_idx   = sb(1'b0, 2);
     settle();
     chk(ex_done === 1'b0, "still not done: the memory read of this cycle misses the write");
     tick();
@@ -269,10 +271,10 @@ module load_buffer_tb;
     cur = "L6 wrap bit";
     do_reset();
     alloc(1);
-    exec(lb(1'b0, 0), 64'h8030, AGU_LD, 8'd40, 6'd6, 2, sb(1'b1, 5));
-    leave(sb(1'b0, 5));
-    chk(reissue_valid === 1'b0, "index 5 of the other lap: still waiting");
-    leave(sb(1'b1, 5));
+    exec(lb(1'b0, 0), 64'h8030, AGU_LD, 8'd40, 6'd6, 2, sb(1'b1, 1));
+    leave(sb(1'b0, 1));
+    chk(reissue_valid === 1'b0, "index 1 of the other lap: still waiting");
+    leave(sb(1'b1, 1));
     chk(reissue_valid === 1'b1, "the right store: woken");
 
     // L7: two waiting loads wake together; the older (by age) is offered
@@ -351,7 +353,7 @@ module load_buffer_tb;
     ld_commit = 3'b011;
     tick();
     ld_commit = '0;
-    chk(lb_free === LB_CNT_W'(15), "two committed");
+    chk(lb_free === LB_CNT_W'(LB_ENTRIES - 1), "two committed");
     set_store(64'h8500, AGU_SD, 8'd60);
     settle();
     chk(viol_valid === 1'b0, "a committed load is gone from the check");
@@ -362,7 +364,7 @@ module load_buffer_tb;
     ld_commit = 3'b001;
     tick();
     ld_commit = '0;
-    chk(lb_free === LB_CNT_W'(16), "all committed");
+    chk(lb_free === LB_CNT_W'(LB_ENTRIES), "all committed");
 
     // L11: flush frees every entry without commit, waiting ones included,
     // after the commit of the same cycle; nothing is offered in the flush cycle.
@@ -370,8 +372,8 @@ module load_buffer_tb;
     do_reset();
     alloc(3);
     exec(lb(1'b0, 0), 64'h8600, AGU_LD, 8'd80, 6'd16, 0, '0);
-    exec(lb(1'b0, 1), 64'h8608, AGU_LD, 8'd81, 6'd17, 2, sb(1'b0, 9));
-    leave(sb(1'b0, 9));
+    exec(lb(1'b0, 1), 64'h8608, AGU_LD, 8'd81, 6'd17, 2, sb(1'b0, 1));
+    leave(sb(1'b0, 1));
     chk(reissue_valid === 1'b1, "the waiting load is ready");
     flush     = 1'b1;
     ld_commit = 3'b001;
@@ -380,7 +382,7 @@ module load_buffer_tb;
     tick();
     flush     = 1'b0;
     ld_commit = '0;
-    chk(lb_free === LB_CNT_W'(16), "all free");
+    chk(lb_free === LB_CNT_W'(LB_ENTRIES), "all free");
     chk(lb_tail === lb(1'b0, 1),   "tail at the head, after the committed load");
     chk(reissue_valid === 1'b0,         "nothing left to reissue");
     set_store(64'h8608, AGU_SD, 8'd1);
@@ -388,23 +390,25 @@ module load_buffer_tb;
     chk(viol_valid === 1'b0, "flushed loads are gone from the check");
     sx_valid = 1'b0;
 
-    // L12: sixteen reservations fill the buffer; the tail wraps.
+    // L12: LB_ENTRIES reservations fill the buffer; the tail wraps.
     cur = "L12 full";
     do_reset();
-    for (int k = 0; k < 5; k++) alloc(3);
-    alloc(1);
+    for (int k = 0; k < LB_ENTRIES / 3; k++) alloc(3);
+    if (LB_ENTRIES % 3 != 0) alloc(LB_ENTRIES % 3);
     chk(lb_free === LB_CNT_W'(0), "full");
     chk(lb_tail === lb(1'b1, 0),  "tail wrapped, wrap bit set");
-    for (int k = 0; k < 16; k++)
+    for (int k = 0; k < LB_ENTRIES; k++)
       exec(lb(1'b0, k), 64'h8700 + 8 * k, AGU_LD, age_t'(k), 6'd1, 0, '0);
-    for (int k = 0; k < 5; k++) begin
+    for (int k = 0; k < LB_ENTRIES / 3; k++) begin
       ld_commit = 3'b111;
       tick();
     end
-    ld_commit = 3'b001;
-    tick();
+    if (LB_ENTRIES % 3 != 0) begin
+      ld_commit = W'((1 << (LB_ENTRIES % 3)) - 1);
+      tick();
+    end
     ld_commit = '0;
-    chk(lb_free === LB_CNT_W'(16), "empty again");
+    chk(lb_free === LB_CNT_W'(LB_ENTRIES), "empty again");
     alloc(1);
     chk(lb_tail === lb(1'b1, 1), "next lap");
 
