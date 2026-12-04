@@ -105,6 +105,9 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
 - A reemissão oferece o load pronto mais antigo (pelo `age`). Aceito, ele volta
   a *reservada* até executar de novo pela porta de execução. Nada é oferecido
   no ciclo do flush.
+  A escolha é uma árvore de torneio (pares comparados em paralelo, `log2(LB_ENTRIES)`
+  níveis), não uma cadeia de `LB_ENTRIES` comparações em série; o resultado é o
+  mesmo, e o `age` dos loads prontos é distinto e dentro de meia roda.
 - A violação compara o store que executa com os loads *finished* mais novos
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.

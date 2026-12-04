@@ -289,6 +289,31 @@ module load_buffer_tb;
     tick();
     chk(reissue_valid === 1'b0, "each offered once");
 
+    // L7b: five waiting loads wake together, with ages that wrap around the age
+    // wheel (250, 252, 254, 0, 2) in scrambled entries: they are offered in
+    // age order, the oldest (250) first and the age that wrapped (2) last.
+    cur = "L7b oldest first across the age wrap";
+    do_reset();
+    alloc(3);
+    alloc(2);
+    exec(lb(1'b0, 0), 64'h8100, AGU_LD, 8'd2,   6'd1, 2, sb(1'b0, 1));
+    exec(lb(1'b0, 1), 64'h8108, AGU_LD, 8'd254, 6'd2, 2, sb(1'b0, 1));
+    exec(lb(1'b0, 2), 64'h8110, AGU_LD, 8'd250, 6'd3, 2, sb(1'b0, 1));
+    exec(lb(1'b0, 3), 64'h8118, AGU_LD, 8'd0,   6'd4, 2, sb(1'b0, 1));
+    exec(lb(1'b0, 4), 64'h8120, AGU_LD, 8'd252, 6'd5, 2, sb(1'b0, 1));
+    leave(sb(1'b0, 1));
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd250 && reissue_idx === lb(1'b0, 2), "wrap: 250 first");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd252 && reissue_idx === lb(1'b0, 4), "wrap: then 252");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd254 && reissue_idx === lb(1'b0, 1), "wrap: then 254");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd0 && reissue_idx === lb(1'b0, 3), "wrap: then 0");
+    tick();
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd2 && reissue_idx === lb(1'b0, 0), "wrap: then 2");
+    tick();
+    chk(reissue_valid === 1'b0, "wrap: each offered once");
+
     // L8: violation check when a store executes. A: LD 0x8100, age 10.
     // B: LW 0x8200 (bytes 0..3), age 20. C: waits (has not read), age 30.
     cur = "L8 violation";

@@ -156,24 +156,65 @@ module load_buffer
     assign viol_age   = sx_age;
 
     // ---------------------------------------------------------------------------
-    // Reissue: the oldest ready load (no break: an entry replaces the best so
-    // far when the best is younger than it)
+    // Reissue: the oldest ready load. A tournament tree: pairs are compared in
+    // parallel, then the winners, so the depth is log2(N) comparators instead of
+    // N in series. Node k has children 2k and 2k+1; the leaves are nodes
+    // NP..2NP-1 (entry i is node NP+i); the root is node 1. Every node carries
+    // (valid, entry index, age) and keeps the older valid child. Ages of valid
+    // entries are distinct and within half the age wheel, so age_is_younger is
+    // a consistent order among them. Leaves past N are invalid padding.
     // ---------------------------------------------------------------------------
-    logic        reissue_found;
-    logic [31:0] reissue_best;
+    localparam int NP     = 1 << $clog2(N);  // leaves, N rounded up to a power of two
+    localparam int LEVELS = $clog2(N);
+    localparam int IDX_W  = (LEVELS > 0) ? LEVELS : 1;
 
-    always_comb begin
-        reissue_found = 1'b0;
-        reissue_best  = 0;
-        for (int i = 0; i < N; i++)
-        if (ent_reissue[i] && (!reissue_found || age_is_younger(ent_age[reissue_best], ent_age[i]))) begin
-            reissue_found = 1'b1;
-            reissue_best  = i;
+    logic             nt_v  [2*NP];
+    logic [IDX_W-1:0] nt_idx[2*NP];
+    age_t             nt_age[2*NP];
+
+    for (genvar i = 0; i < NP; i++) begin : g_leaf
+        if (i < N) begin : g_real
+            assign nt_v[NP+i]   = ent_reissue[i];
+            assign nt_idx[NP+i] = IDX_W'(i);
+            assign nt_age[NP+i] = ent_age[i];
+        end else begin : g_pad
+            assign nt_v[NP+i]   = 1'b0;
+            assign nt_idx[NP+i] = '0;
+            assign nt_age[NP+i] = '0;
         end
     end
 
+    for (genvar lv = 0; lv < LEVELS; lv++) begin : g_lvl
+        for (genvar j = 0; j < (NP >> (lv + 1)); j++) begin : g_node
+            localparam int K = (NP >> (lv + 1)) + j;
+
+            logic             l_v, r_v;
+            logic [IDX_W-1:0] l_idx, r_idx;
+            age_t             l_age, r_age;
+            logic             take_r;
+
+            assign l_v    = nt_v[2*K];
+            assign r_v    = nt_v[2*K+1];
+            assign l_idx  = nt_idx[2*K];
+            assign r_idx  = nt_idx[2*K+1];
+            assign l_age  = nt_age[2*K];
+            assign r_age  = nt_age[2*K+1];
+            // The right child wins only if it is valid and the left is absent or younger.
+            assign take_r = r_v && (!l_v || age_is_younger(l_age, r_age));
+
+            assign nt_v[K]   = l_v || r_v;
+            assign nt_idx[K] = take_r ? r_idx : l_idx;
+            assign nt_age[K] = take_r ? r_age : l_age;
+        end
+    end
+
+    logic             reissue_found;
+    logic [IDX_W-1:0] reissue_best;  // entry index; 0 when none is ready
+    assign reissue_found = nt_v[1];
+    assign reissue_best  = nt_idx[1];
+
     assign reissue_valid   = reissue_found && !flush;
-    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (reissue_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(reissue_best)});
+    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (int'(reissue_best) < int'(lb_ptr_idx(head))), (LB_PTR_W - 1)'(reissue_best)});
     assign reissue_addr    = ent_addr[reissue_best];
     assign reissue_op      = ent_op[reissue_best];
     assign reissue_color   = ent_color[reissue_best];
