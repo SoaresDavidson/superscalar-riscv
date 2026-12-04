@@ -262,6 +262,8 @@ module backend_tb #(
       .rob_free, .rob_age,
       .resp_valid, .resp,
       .redirect         ('0),
+      .viol_valid       (1'b0),          // no load buffer here
+      .viol_age         ('0),
       .commit_valid, .commit_rd, .commit_tag, .commit_old_tag,
       .flush,
       .be_redirect_valid(),

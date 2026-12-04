@@ -116,9 +116,10 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
 - A violação compara o store que executa com os loads *finished* mais novos
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.
-- `viol_valid` ainda não tem quem o receba: o flush de violação do
-  `retire_team` segue em aberto (decisão 17). O `core` o expõe na porta
-  `mem_viol_valid`.
+- No `core`, `viol_valid`/`viol_age` vão às entradas de mesmo nome do
+  `retire_team`, que marca o store e faz o flush no commit dele, com o Fetch
+  recomeçando em `pc_do_store + 4` (decisão 17). O `core` também os expõe nas
+  portas `mem_viol_*`, só para observação.
 - No flush, todas as entradas sem commit voltam a *livre*, e o `tail` vai para
   o `head` (depois do `ld_commit` do mesmo ciclo).
 
