@@ -466,11 +466,24 @@ module core_tb #(
     // they enter, never filling the store buffer. LD x8 below reads the memory
     // (MEM_LAT cycles) and holds the ROB head while the stores enter and wait.
     // They write BASE + 128 to BASE + 191, which no load reads.
+    // Dispatch takes a bundle only if every store in it gets an entry, so with
+    // a small store buffer a bundle of three stores can stall with entries
+    // still free, and the buffer never fills. Two NOPs after each of the first
+    // four stores keep one store per bundle whatever the fetch alignment (the
+    // violation flush of section 1b restarts Fetch at SD + 4 and shifts it).
     main_prog[p++] = LD  (8, 10, 216);       // holds the ROB head
     main_prog[p++] = SD  (1, 10, 128);
+    main_prog[p++] = ADDI(0, 0, 0);
+    main_prog[p++] = ADDI(0, 0, 0);
     main_prog[p++] = SW  (2, 10, 136);
+    main_prog[p++] = ADDI(0, 0, 0);
+    main_prog[p++] = ADDI(0, 0, 0);
     main_prog[p++] = SW  (3, 10, 140);
+    main_prog[p++] = ADDI(0, 0, 0);
+    main_prog[p++] = ADDI(0, 0, 0);
     main_prog[p++] = SH  (4, 10, 144);
+    main_prog[p++] = ADDI(0, 0, 0);
+    main_prog[p++] = ADDI(0, 0, 0);
     main_prog[p++] = SH  (6, 10, 150);
     main_prog[p++] = SB  (20, 10, 152);
     main_prog[p++] = SB  (21, 10, 157);
