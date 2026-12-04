@@ -41,8 +41,8 @@ package execute_pkg;
   // "Alocação no dispatch: interface"). The color of a load is the store buffer
   // index of the last store allocated before it. These types only travel on
   // side ports; uop_t, fu_req_t and fu_resp_t do not carry them.
-  parameter int unsigned SB_ENTRIES = 12;
-  parameter int unsigned LB_ENTRIES = 16;
+  parameter int unsigned SB_ENTRIES = 4;
+  parameter int unsigned LB_ENTRIES = 4;
   localparam int unsigned SB_PTR_W  = $clog2(SB_ENTRIES) + 1;  // index + wrap bit
   localparam int unsigned LB_PTR_W  = $clog2(LB_ENTRIES) + 1;
   localparam int unsigned LSQ_IDX_W = (SB_PTR_W > LB_PTR_W) ? SB_PTR_W : LB_PTR_W;
