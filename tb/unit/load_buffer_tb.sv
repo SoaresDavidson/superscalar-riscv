@@ -21,7 +21,10 @@
 //   L5  store leaves in the cycle the  L12 full buffer and wrap
 //       load decides to wait
 //   L6  wakeup needs the wrap bit too
-//   L7  reissue: oldest first
+//   L7  reissue: oldest first          L13 reissue on a wrapped ring: oldest
+//                                          at a higher index than younger
+//                                          ones, oldest at the head, only
+//                                          the wrapped part ready
 module load_buffer_tb;
   import execute_pkg::*;
 
@@ -176,6 +179,39 @@ module load_buffer_tb;
     ret_valid = 1'b0;
   endtask
 
+  // Ring with the head at entry 5: 15 loads in flight (entries 5..15, then 0..3
+  // on the next lap), age 100 + position from the head, so the age follows the
+  // reservation order. The entries in wmask wait for store sb(0, 1) and wake
+  // together when it leaves; the others finish.
+  task automatic wrapped_ring(logic [LB_ENTRIES-1:0] wmask);
+    do_reset();
+    alloc(3);
+    alloc(2);
+    ld_commit = 3'b111;
+    tick();
+    ld_commit = 3'b011;
+    tick();
+    ld_commit = '0;
+    for (int k = 0; k < 5; k++) alloc(3);
+    for (int k = 0; k < 15; k++) begin
+      int e;
+      e = (5 + k) % LB_ENTRIES;
+      exec(lb(logic'(5 + k >= LB_ENTRIES), e), 64'h9000 + 8 * e, AGU_LD, age_t'(100 + k),
+           tag_t'(e), wmask[e] ? 2 : 0, sb(1'b0, 1));
+    end
+    leave(sb(1'b0, 1));
+  endtask
+
+  // Checks the load offered now, takes it (reissue_ready = 1) and moves on.
+  task automatic take(int e, logic w, int pos, string msg);
+    chk(reissue_valid === 1'b1, {msg, ": offered"});
+    chk(reissue_idx === lb(w, e), {msg, ": reissue_idx"});
+    chk(reissue_age === age_t'(100 + pos), {msg, ": reissue_age"});
+    chk(reissue_dst_tag === tag_t'(e), {msg, ": reissue_dst_tag"});
+    chk(reissue_addr === 64'h9000 + 8 * e, {msg, ": reissue_addr"});
+    tick();
+  endtask
+
   // ---------------------------------------------------------------------------
   // Cases
   // ---------------------------------------------------------------------------
@@ -275,17 +311,18 @@ module load_buffer_tb;
     leave(sb(1'b1, 5));
     chk(reissue_valid === 1'b1, "the right store: woken");
 
-    // L7: two waiting loads wake together; the older (by age) is offered
-    // first, even at a higher entry index.
+    // L7: two waiting loads wake together; the older is offered first. Loads
+    // are reserved in program order, so ages grow with the entry index (the
+    // wrapped ring is L13).
     cur = "L7 oldest first";
     do_reset();
     alloc(2);
-    exec(lb(1'b0, 0), 64'h8040, AGU_LD, 8'd51, 6'd7, 2, sb(1'b0, 1));   // younger, entry 0
-    exec(lb(1'b0, 1), 64'h8048, AGU_LD, 8'd50, 6'd8, 2, sb(1'b0, 1));   // older,   entry 1
+    exec(lb(1'b0, 0), 64'h8040, AGU_LD, 8'd50, 6'd7, 2, sb(1'b0, 1));   // older,   entry 0
+    exec(lb(1'b0, 1), 64'h8048, AGU_LD, 8'd51, 6'd8, 2, sb(1'b0, 1));   // younger, entry 1
     leave(sb(1'b0, 1));
-    chk(reissue_valid === 1'b1 && reissue_age === 8'd50 && reissue_idx === lb(1'b0, 1), "the older first");
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd50 && reissue_idx === lb(1'b0, 0), "the older first");
     tick();
-    chk(reissue_valid === 1'b1 && reissue_age === 8'd51 && reissue_idx === lb(1'b0, 0), "then the younger");
+    chk(reissue_valid === 1'b1 && reissue_age === 8'd51 && reissue_idx === lb(1'b0, 1), "then the younger");
     tick();
     chk(reissue_valid === 1'b0, "each offered once");
 
@@ -407,6 +444,38 @@ module load_buffer_tb;
     chk(lb_free === LB_CNT_W'(16), "empty again");
     alloc(1);
     chk(lb_tail === lb(1'b1, 1), "next lap");
+
+    // L13: head at entry 5. Position from the head is the age order.
+    // (a) entries 9 (pos 4), 12 (pos 7), 2 (pos 13 of the next lap) ready:
+    //     the oldest, 9, sits at a higher index than the younger 2; 12 comes
+    //     second although 2 has the lowest index.
+    cur = "L13a oldest above younger, wrapped";
+    wrapped_ring((16'd1 << 2) | (16'd1 << 9) | (16'd1 << 12));
+    take(9,  1'b0, 4,  "first");
+    take(12, 1'b0, 7,  "second");
+    take(2,  1'b1, 13, "third, wrapped part");
+    chk(reissue_valid === 1'b0, "nothing left");
+
+    // (b) the oldest exactly at the head (entry 5), another in the wrapped part.
+    cur = "L13b oldest at head";
+    wrapped_ring((16'd1 << 5) | (16'd1 << 0));
+    take(5, 1'b0, 0,  "head first");
+    take(0, 1'b1, 11, "then the wrapped one");
+    chk(reissue_valid === 1'b0, "nothing left");
+
+    // (c) only entries below the head's index ready (hi empty): lowest first.
+    cur = "L13c only wrapped part";
+    wrapped_ring((16'd1 << 3) | (16'd1 << 1));
+    take(1, 1'b1, 12, "lowest wrapped first");
+    take(3, 1'b1, 14, "then the next");
+    chk(reissue_valid === 1'b0, "nothing left");
+
+    // (d) the last entry of the array and the first one: 15 is the older.
+    cur = "L13d array ends";
+    wrapped_ring((16'd1 << 15) | (16'd1 << 0));
+    take(15, 1'b0, 10, "last entry first");
+    take(0,  1'b1, 11, "then entry 0");
+    chk(reissue_valid === 1'b0, "nothing left");
 
     $display("PASS load_buffer_tb (%0d checks)", checks);
     $finish;

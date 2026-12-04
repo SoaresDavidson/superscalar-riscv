@@ -102,9 +102,14 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
   o load já fica pronto para reemissão.
 - Um load *esperando* só acorda com o store certo: `ret_idx` precisa casar com
   índice e bit de volta.
-- A reemissão oferece o load pronto mais antigo (pelo `age`). Aceito, ele volta
-  a *reservada* até executar de novo pela porta de execução. Nada é oferecido
-  no ciclo do flush.
+- A reemissão oferece o load pronto mais antigo. Os loads são reservados em
+  ordem de programa a partir do `tail`, então a posição no anel contada do
+  `head` já é a ordem de idade: o mais antigo é a primeira entrada pronta
+  andando o anel a partir do índice do `head`. É um codificador de prioridade
+  rotacionado (entradas do índice do `head` ao fim do vetor primeiro; só se
+  não houver, as de índice menor), sem comparação de `age`. Aceito, o load
+  volta a *reservada* até executar de novo pela porta de execução. Nada é
+  oferecido no ciclo do flush.
 - A violação compara o store que executa com os loads *finished* mais novos
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.

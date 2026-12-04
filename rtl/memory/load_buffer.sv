@@ -156,29 +156,80 @@ module load_buffer
     assign viol_age   = sx_age;
 
     // ---------------------------------------------------------------------------
-    // Reissue: the oldest ready load (no break: an entry replaces the best so
-    // far when the best is younger than it)
+    // Reissue: the oldest ready load. Loads are reserved in program order from
+    // the tail, so the ring position counted from the head IS the age order:
+    // the oldest ready load is the first ready entry walking the ring from the
+    // head's index. A rotating priority encoder, with no age comparison:
+    //   hi  = ready entries from the head's index to the end of the array
+    //         (the older part of the ring)
+    //   lo  = all ready entries (the wrapped part, 0 .. head - 1, wins only
+    //         when hi is empty)
+    // The winner is the lowest set bit of hi, else the lowest set bit of req.
+    // "Lowest set bit" is a prefix OR: below[i] = OR of v[j], j < i, written as
+    // an independent reduction per entry (a tree, log depth), and the one-hot
+    // win[i] = v[i] && !below[i]. The outputs are AND-OR muxes on the one-hot.
     // ---------------------------------------------------------------------------
-    logic        reissue_found;
-    logic [31:0] reissue_best;
+    logic [N-1:0] re_req, re_hi;
+    logic [N-1:0] hi_below, lo_below, hi_win, lo_win, re_win;
+    logic         re_any_hi;
+    logic [LB_PTR_W-2:0] head_i;
+    assign head_i = (LB_PTR_W - 1)'(lb_ptr_idx(head));
 
+    for (genvar i = 0; i < N; i++) begin : g_reissue
+        assign re_req[i]    = ent_reissue[i];
+        // The last entry's compare is constant true (i = N - 1 >= any head_i).
+        /* verilator lint_off CMPCONST */
+        assign re_hi[i]     = ent_reissue[i] && (i >= head_i);
+        /* verilator lint_on CMPCONST */
+        assign hi_below[i]  = |(re_hi & ((N'(1) << i) - N'(1)));
+        assign lo_below[i]  = |(re_req & ((N'(1) << i) - N'(1)));
+        assign hi_win[i]    = re_hi[i] && !hi_below[i];
+        assign lo_win[i]    = re_req[i] && !lo_below[i];
+        assign re_win[i]    = hi_win[i] || (lo_win[i] && !re_any_hi);
+    end
+    assign re_any_hi = |re_hi;
+
+    // Entry index of the winner, one bit per reduction of the one-hot.
+    logic [LB_PTR_W-2:0] re_best;
+    for (genvar b = 0; b < LB_PTR_W - 1; b++) begin : g_enc
+        logic [N-1:0] term;
+        for (genvar i = 0; i < N; i++) begin : g_t
+            assign term[i] = re_win[i] && (((i >> b) % 2) == 1);
+        end
+        assign re_best[b] = |term;
+    end
+
+    // AND-OR mux of the winner's fields.
+    xlen_t               re_addr;
+    logic [$bits(exec_op_t)-1:0] re_op;
+    sb_ptr_t             re_color;
+    tag_t                re_dst_tag;
+    age_t                re_age;
+    exec_op_t            op_i;
     always_comb begin
-        reissue_found = 1'b0;
-        reissue_best  = 0;
-        for (int i = 0; i < N; i++)
-        if (ent_reissue[i] && (!reissue_found || age_is_younger(ent_age[reissue_best], ent_age[i]))) begin
-            reissue_found = 1'b1;
-            reissue_best  = i;
+        re_addr    = '0;
+        re_op      = '0;
+        re_color   = '0;
+        re_dst_tag = '0;
+        re_age     = '0;
+        for (int i = 0; i < N; i++) begin
+            op_i       = ent_op[i];
+            re_addr    = re_addr    | (ent_addr[i]    & {XLEN{re_win[i]}});
+            re_op      = re_op      | ($bits(exec_op_t)'(op_i) & {$bits(exec_op_t){re_win[i]}});
+            re_color   = re_color   | (ent_color[i]   & {SB_PTR_W{re_win[i]}});
+            re_dst_tag = re_dst_tag | (ent_dst_tag[i] & {TAG_W{re_win[i]}});
+            re_age     = re_age     | (ent_age[i]     & {AGE_W{re_win[i]}});
         end
     end
 
-    assign reissue_valid   = reissue_found && !flush;
-    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (reissue_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(reissue_best)});
-    assign reissue_addr    = ent_addr[reissue_best];
-    assign reissue_op      = ent_op[reissue_best];
-    assign reissue_color   = ent_color[reissue_best];
-    assign reissue_dst_tag = ent_dst_tag[reissue_best];
-    assign reissue_age     = ent_age[reissue_best];
+    assign reissue_valid   = (|re_req) && !flush;
+    // An entry below the head's index is on the next lap of the ring.
+    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ !re_any_hi, re_best});
+    assign reissue_addr    = re_addr;
+    assign reissue_op      = exec_op_t'(re_op);
+    assign reissue_color   = re_color;
+    assign reissue_dst_tag = re_dst_tag;
+    assign reissue_age     = re_age;
 
     // ---------------------------------------------------------------------------
     // Update
@@ -224,10 +275,12 @@ module load_buffer
                 for (int i = 0; i < N; i++) if (ent_wake[i]) ent_ready[i] <= 1'b1;
 
                 // Reissue taken: the load is in flight again until it re-executes.
-                if (reissue_valid && reissue_ready) begin
-                    ent_state[reissue_best] <= S_RES;
-                    ent_ready[reissue_best] <= 1'b0;
-                end
+                if (reissue_valid && reissue_ready)
+                    for (int i = 0; i < N; i++)
+                        if (re_win[i]) begin
+                            ent_state[i] <= S_RES;
+                            ent_ready[i] <= 1'b0;
+                        end
 
                 // Execution: finished, or waiting for the store that blocks it.
                 if (ex_valid) begin
