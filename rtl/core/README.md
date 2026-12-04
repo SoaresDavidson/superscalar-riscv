@@ -70,11 +70,12 @@ leitura vem do `load_pipe`; a escrita, do `store_buffer`.
 
 | Porta | Dir. | Significado |
 |---|---|---|
-| `mem_viol_valid`, `mem_viol_age` | saída | `viol_valid`/`viol_age` do `load_buffer`: um store executou depois de um load mais novo que leu os mesmos bytes |
+| `mem_viol_valid`, `mem_viol_age` | saída | cópia de `viol_valid`/`viol_age` do `load_buffer`, só para observação: um store executou depois de um load mais novo que leu os mesmos bytes |
 
-O ROB ainda não tem o flush de violação (decisão 17, em aberto), então nada no
-`core` recebe esse sinal e o load fica com o valor velho. Os testbenches tratam
-`mem_viol_valid = 1` como falha.
+O mesmo sinal vai às entradas `viol_valid`/`viol_age` do `retire_team`. O ROB
+marca a entrada do store e, no commit dele, descarta tudo que é mais novo e
+manda o Fetch para `pc_do_store + 4`, sem trap (decisão 17). Uma violação é um
+evento normal; os testbenches só a contam.
 
 ### Observação
 
@@ -111,9 +112,9 @@ O ROB ainda não tem o flush de violação (decisão 17, em aberto), então nada
 
 - **Branch Unit**: não existe. Com ela, o flush seletivo por `redirect.age`
   passa a valer para as FUs; as RS só têm flush total (Issue, item 3).
-- **Violação de ordem de memória**: o `load_buffer` detecta, mas o
-  `retire_team` não tem o flush de violação (decisão 17, em aberto). As portas
-  `mem_viol_*` saem do `core` sem receptor.
+- **Violação de ordem de memória**: o flush é total, então refaz também as
+  instruções corretas entre o store e o load. Recomeçar no PC do load espera
+  o flush seletivo por idade (decisão 17).
 - **`fence`**: o `sb_empty` do `store_buffer` fica desligado (decisão 9, em
   aberto).
 - **`out_slot_kill`** do Decode fica desligado: os slots mortos já chegam com
@@ -130,6 +131,11 @@ O testbench liga um `data_mem` com latência de leitura `MEM_LAT` às portas
 
 1. ALU: dependências dentro do bundle, mesmo registrador como fonte e destino,
    `x0` como destino, estouro de 32 bits.
+   Em seguida, uma violação de ordem de memória: um `SD` cujo dado sai de uma
+   cadeia de 9 operações de ALU e um `LD` mais novo do mesmo endereço, com a
+   base pronta. O `LD` executa antes e lê o valor velho; quando o `SD`
+   executa, o `load_buffer` acusa a violação, e o commit do `SD` faz flush e
+   busca o `LD` de novo, que então lê o valor do store.
 2. Loads de todos os tamanhos e sinais, load para `x0` e load cujo endereço
    vem de outro load.
 3. Uma barreira: um registrador soma todos os valores lidos.
@@ -149,11 +155,11 @@ O testbench liga um `data_mem` com latência de leitura `MEM_LAT` às portas
    reusou as tags liberadas.
 
 O testbench compara o fluxo de commit (registrador e valor) com um modelo de
-referência e confere loads e stores no commit, exatamente um flush para o
-`mtvec`, nenhum commit depois do handler, o Fetch seguindo adiante, nenhuma
-violação de ordem e a memória de dados final contra a referência. Também
-exige que os casos tenham acontecido: forwarding, load reemitido e
-back-pressure. Com `MEM_LAT >= 20`, exige ainda load buffer e store buffer
+referência e confere loads e stores no commit, um flush para o `mtvec` e os
+de violação para o PC seguinte ao `SD` (e nenhum outro destino), nenhum
+commit depois do handler, o Fetch seguindo adiante e a memória de dados final
+contra a referência. Também exige que os casos tenham acontecido: a violação e
+o flush dela, forwarding, load reemitido e back-pressure. Com `MEM_LAT >= 20`, exige ainda load buffer e store buffer
 cheios e uma leitura em voo no flush; com memória rápida os loads terminam
 antes de encher o buffer.
 
@@ -175,13 +181,12 @@ commit é dado como travado, e a mensagem aponta a primeira instrução depois
 do último commit.
 
 A suíte falha de propósito enquanto faltar RTL, por isso fica fora do
-`make test` e do CI. Hoje passam 16 de 25. As falhas são:
+`make test` e do CI. Hoje passam 17 de 25. As falhas são:
 
 | Programas | Motivo |
 |---|---|
 | `branch_not_taken`, `branch_taken`, `branch_loop`, `jalr` | sem Branch Unit, o primeiro desvio fica parado na RS INT |
-| `prog_sum_array`, `prog_memcpy` | sem Branch Unit; antes de travar no desvio, as instruções atrás dele executam e causam violação de ordem de memória |
-| `store_then_load` | violação de ordem de memória: os loads executam antes dos stores e o ROB ainda não tem o flush de violação |
+| `prog_sum_array`, `prog_memcpy` | sem Branch Unit, travam no primeiro desvio |
 | `ecall`, `ebreak` | o ROB faz commit de `ECALL`/`EBREAK` como instrução comum (`rob_sys_kind` = 0) |
 
 Para `ECALL` e `EBREAK`, a suíte só exige o que o RV64I fixa: nem a instrução
