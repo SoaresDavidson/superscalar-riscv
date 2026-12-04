@@ -7,6 +7,7 @@ module retire_flush_gen #(
 ) (
     input  wire                 exc_at_head,
     input  wire [LANES-1:0]     exc_lane,
+    input  wire [LANES-1:0]     viol_lane,
     input  wire [LANES-1:0]     cm_mask,
     input  wire [LANES-1:0]     h_mret,
     input  wire [PC_W-1:0]      h_rowpc,
@@ -24,19 +25,26 @@ module retire_flush_gen #(
 );
 
   assign f_mret    = |(cm_mask & h_mret);
-  assign flush_dec = exc_at_head | f_mret;
+  // Violation flush (decision 17): the marked store committed in viol_lane,
+  // fetch restarts right after it, no trap. retire_commit_sel never commits
+  // it together with an exception at the head or an MRET.
+  wire   f_viol    = |viol_lane;
+  assign flush_dec = exc_at_head | f_mret | f_viol;
   assign f_trap    = exc_at_head & ~xcause[CAUSE_W-1];
   wire   f_replay  = exc_at_head & xcause[CAUSE_W-1] & ~xredir;
   wire   f_redir   = exc_at_head & xredir;
 
-  wire [1:0] lane = exc_lane[2] ? 2'd2 : (exc_lane[1] ? 2'd1 : 2'd0);
+  wire [LANES-1:0] ev_lane = exc_lane | viol_lane;
+  wire [1:0] lane = ev_lane[2] ? 2'd2 : (ev_lane[1] ? 2'd1 : 2'd0);
 
   assign f_lane_pc = {h_rowpc[PC_W-1:2] + {{(PC_W-4){1'b0}}, lane}, h_rowpc[1:0]};
+  wire [PC_W-1:0] f_next_pc = {f_lane_pc[PC_W-1:2] + {{(PC_W-3){1'b0}}, 1'b1}, f_lane_pc[1:0]};
 
-  assign f_pc    = f_trap ? mtvec_pc : (f_redir ? xtval_pc : (f_replay ? f_lane_pc : mepc_pc));
+  assign f_pc    = f_trap ? mtvec_pc : (f_redir ? xtval_pc : (f_replay ? f_lane_pc
+                 : (f_viol ? f_next_pc : mepc_pc)));
   assign f_cause = xcause & {CAUSE_W{exc_at_head}};
 
-  wire unused_ok = &{1'b0, exc_lane[0]};
+  wire unused_ok = &{1'b0, ev_lane[0]};
 
 endmodule
 `default_nettype wire
