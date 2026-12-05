@@ -1,7 +1,7 @@
 // Core top: every pipeline block that exists, wired together.
 //
 //   fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu
-//                                                        -> rs_int -> (Branch Unit port)
+//                                                        -> rs_int -> branch_unit
 //                                                        -> rs_mem -> agu -> store_buffer, load_pipe
 //                                           -> retire_team (ROB) -> commit -> PRFRename
 //   alu / Branch Unit / agu / load_pipe -> completion -> PRFRename, RS wakeup, ROB
@@ -16,8 +16,6 @@
 //   - data memory: the data_mem ports (dmem_rd_* from load_pipe, dmem_wr_*
 //     from store_buffer). Like the instruction memory, it stays outside, so
 //     the synthesis can put an SRAM macro there (data_mem_sram);
-//   - Branch Unit: takes br_req from rs_int, answers on br_resp and drives
-//     the ROB redirect input;
 //   - memory order violation: internal only. The load buffer drives
 //     viol_valid/viol_age straight into the ROB, which marks the store and,
 //     when the store commits, flushes everything younger and restarts Fetch
@@ -47,15 +45,6 @@ module core
     // Instruction memory (fetch)
     output logic [W-1:0][XLEN-1:0]  imem_addr,
     input  logic [W-1:0][31:0]      imem_rdata,
-
-    // Branch Unit
-    output logic                    br_req_valid,
-    input  logic                    br_req_ready,
-    output fu_req_t                 br_req,
-    input  logic                    br_resp_valid,
-    output logic                    br_resp_ready,
-    input  fu_resp_t                br_resp,
-    input  redirect_t               br_redirect,
 
     // Data memory (data_mem ports)
     output logic                    dmem_rd_valid,
@@ -148,6 +137,8 @@ module core
   // RS -> FUs
   logic                        alu_rs_valid, alu_req_ready;
   fu_req_t                     alu_req;
+  logic                        br_req_valid, br_req_ready;     
+  fu_req_t                     br_req;                         
   logic                        agu_rs_valid, agu_req_ready;
   fu_req_t                     agu_req;
   lsq_idx_t                    agu_req_lsq_idx;
@@ -156,6 +147,9 @@ module core
   // FUs -> completion
   logic                        alu_resp_valid, alu_resp_ready;
   fu_resp_t                    alu_resp;
+  logic                        br_resp_valid, br_resp_ready;   
+  fu_resp_t                    br_resp;                        
+  redirect_t                   br_redirect;  
   logic                        agu_resp_ready;
 
   // completion -> ROB
@@ -355,6 +349,17 @@ module core
       .resp_valid (alu_resp_valid),
       .resp_ready (alu_resp_ready),
       .resp       (alu_resp)
+  );
+
+  branch_unit u_branch_unit (
+      .clk, .reset, .flush, .flush_age ('0),
+      .req_valid  (br_req_valid && !flush),
+      .req_ready  (br_req_ready),
+      .req        (br_req),
+      .resp_valid (br_resp_valid),
+      .resp_ready (br_resp_ready),
+      .resp       (br_resp),
+      .redirect   (br_redirect)
   );
 
   // AGU response ready: a load waits for the load pipe; a store (and a load
