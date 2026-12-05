@@ -16,7 +16,7 @@
 //   - data memory: a data_mem (rtl/memory/data_mem.sv) with read latency
 //     MEM_LAT on the core's dmem_* ports, loaded from ref_mem before each
 //     program. The Memory itself (store and load buffers, load pipe) is RTL.
-//   - Branch Unit: absent (br_req_ready = 0), as the core expects without one.
+//   - Branch Unit: inside the core (rtl/execute/branch_unit.sv).
 //
 // Per program, the checks are: the register commit stream (rd and value, in
 // program order) against the reference; no commit after the reference stops
@@ -59,9 +59,6 @@ module core_isa_tb #(
   logic [W-1:0][XLEN-1:0] imem_addr;
   logic [W-1:0][31:0]     imem_rdata;
 
-  logic      br_req_valid, br_resp_ready;
-  fu_req_t   br_req;
-
   logic       dmem_rd_valid, dmem_rd_ready, dmem_rd_resp_valid;
   xlen_t      dmem_rd_addr, dmem_rd_resp_data;
   logic       dmem_wr_valid, dmem_wr_ready;
@@ -78,9 +75,6 @@ module core_isa_tb #(
   core #(.W(W), .RESET_PC(RESET_PC), .DEEP2(DEEP2)) u_core (
       .clk, .reset,
       .imem_addr, .imem_rdata,
-      .br_req_valid, .br_req_ready (1'b0), .br_req,
-      .br_resp_valid (1'b0), .br_resp_ready, .br_resp ('0),
-      .br_redirect   ('0),
       .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
       .dmem_rd_resp_valid, .dmem_rd_resp_data,
       .dmem_wr_valid, .dmem_wr_ready, .dmem_wr_addr, .dmem_wr_data, .dmem_wr_strb,

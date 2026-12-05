@@ -9,7 +9,7 @@
 //   - data memory: a data_mem (rtl/memory/data_mem.sv) with read latency
 //     MEM_LAT, on the core's dmem_* ports. Its initial contents come from
 //     mem64() below; the reference model keeps its own copy.
-//   - Branch Unit: absent (br_req_ready = 0). The program has no branches.
+//   - Branch Unit: inside the core. The program has no branches.
 //
 // Memory order violation (decision 17): the ROB marks the store and, when it
 // commits, flushes everything younger and restarts Fetch at the store pc + 4.
@@ -86,9 +86,6 @@ module core_tb #(
   logic [W-1:0][XLEN-1:0] imem_addr;
   logic [W-1:0][31:0]     imem_rdata;
 
-  logic      br_req_valid, br_resp_ready;
-  fu_req_t   br_req;
-
   logic       dmem_rd_valid, dmem_rd_ready, dmem_rd_resp_valid;
   xlen_t      dmem_rd_addr, dmem_rd_resp_data;
   logic       dmem_wr_valid, dmem_wr_ready;
@@ -105,9 +102,6 @@ module core_tb #(
   core #(.W(W), .RESET_PC(RESET_PC), .DEEP2(DEEP2)) u_core (
       .clk, .reset,
       .imem_addr, .imem_rdata,
-      .br_req_valid, .br_req_ready (1'b0), .br_req,
-      .br_resp_valid (1'b0), .br_resp_ready, .br_resp ('0),
-      .br_redirect   ('0),
       .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
       .dmem_rd_resp_valid, .dmem_rd_resp_data,
       .dmem_wr_valid, .dmem_wr_ready, .dmem_wr_addr, .dmem_wr_data, .dmem_wr_strb,
