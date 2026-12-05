@@ -130,21 +130,56 @@ físico na emissão (`docs/rs/RS.md`).
 
 ## Síntese (sky130, 25 ns)
 
-Medida em 20/11 com o LibreLane 3.0.17, no fluxo completo (síntese,
+Medida em 05/12 com o LibreLane 3.0.17 (`make librelane
+LIBRELANE_CONFIG=rtl/dispatch/config.json`), no fluxo completo (síntese,
 posicionamento e roteamento, até o GDS), com `USE_SLANG`,
 `SYNTH_ABC_BUFFERING`, relógio de 25 ns e o SDC genérico (5 ns de atraso
-externo na entrada e na saída). Bloco de 600 x 600 µm (`DIE_AREA`), por
-causa dos ~1.900 pinos.
+externo na entrada e na saída). Bloco de 800 x 800 µm (`DIE_AREA`): com a
+reserva no store buffer e no load buffer, o dispatch passou a ter 2.383
+pinos, e o tamanho do bloco é ditado pelo perímetro que eles ocupam, não pela
+lógica (`docs/librelane/README.md`).
 
 | Células | Área das células | Setup (pior canto) | Hold | DRC, LVS, antena |
 |---|---|---|---|---|
-| 1.413 | 7.083 µm² | +7,27 ns (`max_ss_100C_1v60`) | +10,08 ns | passam |
+| 2.018 | 10.734 µm² | +3,53 ns (`max_ss_100C_1v60`) | +10,07 ns | passam |
+
+**Antena.** Com o bloco maior e pouca lógica no meio, os fios que vão dos
+pinos de entrada (`dec_uop`, `ren_src*_tag`, `rob_age`) até as portas ficaram
+longos, e a primeira rodada reprovou na antena (3 fios; o pior com 8,5 vezes a
+razão permitida). O `config.json` passou a pedir mais reparo e diodos nos
+pinos:
+
+```json
+"GRT_ANTENNA_REPAIR_ITERS": 10,
+"GRT_ANTENNA_REPAIR_MARGIN": 15,
+"RUN_HEURISTIC_DIODE_INSERTION": true
+```
+
+| Rodada | Antena | Setup (pior canto) | Slew (pior canto) | Capacitância |
+|---|---|---|---|---|
+| sem os ajustes | falha (3 fios) | +4,33 ns | 725 | 2 |
+| com os ajustes | passa | +3,53 ns | 1.097 | 3 |
+
+Os cerca de 990 diodos acrescentados custam 0,8 ns de folga: cada um é uma
+carga a mais no fio.
+
+**Comparação com a versão de 20/11** (antes da reserva no store buffer e no
+load buffer; bloco de 600 x 600 µm):
+
+| | 20/11 | 05/12 |
+|---|---|---|
+| Células | 1.413 | 2.018 (+43%) |
+| Área das células | 7.083 µm² | 10.734 µm² (+52%) |
+| Setup (pior canto) | +7,27 ns | +3,53 ns |
 
 O dispatch é combinacional: só há caminhos de entrada para saída (não há
 árvore de relógio nem caminhos entre registradores). Dos 15 ns que sobram
-entre os atrasos externos, ele usa cerca de 7,5 ns no pior canto, contando
-os fios até os pinos. Antes do posicionamento, o caminho mais lento
-atravessava 8 portas:
+entre os atrasos externos, ele usa cerca de 11,5 ns no pior canto, contando
+os fios até os pinos (eram 7,7 ns). A diferença vem da reserva nos buffers de
+memória: o aceite passou a depender também do `lsq_ok`, e cada slot soma os
+loads e stores dos slots anteriores para achar a sua posição no buffer. Na
+versão de 20/11, antes do posicionamento, o caminho mais lento atravessava 8
+portas:
 
 ```
 op do slot 1 → fu_of(op) → to_mem → n_mem → mem_free >= n_mem → rs_ok → accept → mem_wr[1]
@@ -153,8 +188,9 @@ op do slot 1 → fu_of(op) → to_mem → n_mem → mem_free >= n_mem → rs_ok 
 É o custo do tudo ou nada: o `accept` depende da contagem de todos os slots
 e alimenta todas as máscaras. No `core`, o caminho que vai pesar é a soma
 Rename + Dispatch, porque o `ren_dispatch_ready` também entra no
-`dec_ready`. Sobram avisos de slew nos cantos lentos (até 131), dos fios
-até os pinos na borda; dentro do `core`, esses sinais viram fios internos.
+`dec_ready`. Sobram avisos de slew e de capacitância nos cantos lentos (até
+1.097 e 3), dos fios longos até os pinos na borda; dentro do `core`, esses
+sinais viram fios internos.
 
 ## Pontos em aberto
 
