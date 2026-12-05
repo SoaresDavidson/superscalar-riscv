@@ -1,17 +1,16 @@
 # `core` — topo do processador
 
 Liga todos os blocos que já existem, o Memory inclusive (`store_buffer`,
-`load_buffer`, `load_pipe`). Ficam como porta do `core`: as memórias de
-instruções e de dados, e a Branch Unit, que ainda não existe. Um testbench faz
-o papel deles.
+`load_buffer`, `load_pipe`) e a Branch Unit. Ficam como porta do `core` as
+memórias de instruções e de dados. Um testbench faz o papel delas.
 
 ```
 fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu
-                                                     -> rs_int -> (porta da Branch Unit)
+                                                     -> rs_int -> branch_unit -> redirect ao ROB
                                                      -> rs_mem -> agu -> store_buffer, load_buffer
                                                                       -> load_pipe -> (porta da memória de dados)
                                         -> retire_team (ROB) -> commit -> PRFRename, store_buffer, load_buffer
-alu / Branch Unit / agu / load_pipe -> completion -> PRFRename, RS, ROB
+alu / branch_unit / agu / load_pipe -> completion -> PRFRename, RS, ROB
 ```
 
 A memória de dados fica fora, como a de instruções: na síntese entra no lugar
@@ -40,18 +39,6 @@ PRF (0-1 ALU, 2-3 Branch Unit, 4-5 AGU) e 4 portas de resposta do ROB.
 |---|---|---|
 | `imem_addr[W]` | saída | endereço de cada slot (o `imem_addr` do `fetch`) |
 | `imem_rdata[W]` | entrada | instrução do endereço do ciclo anterior (memória síncrona) |
-
-### Branch Unit
-
-| Porta | Dir. | Significado |
-|---|---|---|
-| `br_req_valid`, `br_req` | saída | pedido da `rs_int`, com os operandos já lidos do PRF |
-| `br_req_ready` | entrada | a Branch Unit aceita |
-| `br_resp_valid`, `br_resp` | entrada | resposta; vai ao `completion` (write-back 1, porta 1 do ROB) |
-| `br_resp_ready` | saída | sempre 1 |
-| `br_redirect` | entrada | `redirect_t` direto na entrada `redirect` do `retire_team` |
-
-Sem Branch Unit, ligue `br_req_ready = 0`: um desvio fica parado na RS INT.
 
 ### Memória de dados
 
@@ -109,8 +96,9 @@ hierarquia.
 
 ## Pendências
 
-- **Branch Unit**: não existe. Com ela, o flush seletivo por `redirect.age`
-  passa a valer para as FUs; as RS só têm flush total (Issue, item 3).
+- **Branch Unit**: o `redirect` vai ao ROB, que faz o flush total quando o
+  desvio chega à cabeça. O redirect antecipado ao Fetch e o flush seletivo por
+  `redirect.age` ficam para depois; as RS só têm flush total (Issue, item 3).
 - **Violação de ordem de memória**: o flush é total, então refaz também as
   instruções corretas entre o store e o load. Recomeçar no PC do load espera
   o flush seletivo por idade (decisão 17).
@@ -180,15 +168,12 @@ commit é dado como travado, e a mensagem aponta a primeira instrução depois
 do último commit.
 
 A suíte falha de propósito enquanto faltar RTL, por isso fica fora do
-`make test` e do CI. Hoje passam 17 de 25. As falhas são:
+`make test` e do CI. Hoje passam 23 de 25. As falhas são:
 
 | Programas | Motivo |
 |---|---|
-| `branch_not_taken`, `branch_taken`, `branch_loop`, `jalr` | sem Branch Unit, o primeiro desvio fica parado na RS INT |
-| `prog_sum_array`, `prog_memcpy` | sem Branch Unit, travam no primeiro desvio |
 | `ecall`, `ebreak` | o ROB faz commit de `ECALL`/`EBREAK` como instrução comum (`rob_sys_kind` = 0) |
 
 Para `ECALL` e `EBREAK`, a suíte só exige o que o RV64I fixa: nem a instrução
 nem as seguintes fazem commit. Para onde o core vai depois do trap (handler ou
 parada) depende da decisão 10, que está em aberto, e não é conferido.
-
