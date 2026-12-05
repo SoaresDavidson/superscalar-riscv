@@ -151,3 +151,82 @@ Calcula `endereço = src1 + imm` e sinaliza exceção de desalinhamento. O acess
 ### Teste
 
 `make test T=agu`. O monitor confere também o `resp_is_load`, o `resp_op`, o `resp_lsq_idx` e o `resp_color` de cada resposta, e o `resp_store_data` de cada store; os campos laterais mudam a cada requisição, para pegar uma resposta com campos de outra, e o caso de back-pressure confere que ficam estáveis enquanto a resposta está parada. Casos: aritmética do endereço (offset positivo e negativo), alinhamento por tamanho, causa load vs store, desalinhamento vindo de `base+imm`, back-pressure, flush com mais antigo (sobrevive) e mais novo (morre), e 200 operações aleatórias contra modelo com back-pressure.
+
+## `branch_unit`
+
+Resolve os desvios condicionais e o `jalr`: decide se o desvio é tomado,
+calcula o próximo PC correto e o compara com o previsto pelo Fetch. O `jal` não
+passa por aqui (decisão 7). Mesma estrutura de registrador de saída, handshake e
+flush seletivo da ALU.
+
+### Portas
+
+As da `alu`, mais:
+
+| Porta | Direção | Descrição |
+|---|---|---|
+| `redirect` | out | `redirect_t` para a entrada `redirect` do `retire_team`; `valid = 1` só em erro de previsão |
+
+### Comportamento
+
+- **Latência 1 ciclo, vazão 1 por ciclo, back-pressure e flush seletivo**: como
+  na ALU. O `redirect` é registrado junto com `resp`: com `resp_ready = 0` fica
+  parado com ela, e no flush morre com ela.
+- **`redirect.valid` sobe só no ciclo em que a resposta é aceita**
+  (`resp_valid && resp_ready`), para o ROB registrar o redirect uma vez só.
+- **PC correto**: o alvo, se o desvio é tomado; `pc + 4`, se não.
+- **PC previsto**: `pred_target`, se `pred_taken = 1`; `pc + 4`, se
+  `pred_taken = 0`. Enquanto o Fetch não prevê desvios, o Dispatch envia
+  `pred_taken = 0`, que corresponde ao que o Fetch faz hoje (busca em
+  sequência). Quando a predição existir, os campos chegam pelo `uop_t` e a
+  Branch Unit não muda.
+- **Erro de previsão**: PC correto diferente do previsto. `redirect.valid = 1`,
+  `redirect.pc` = PC correto, `redirect.age` = idade do desvio. Um desvio
+  previsto como tomado para `pc + 4` e não tomado não é erro: o próximo PC é o
+  mesmo.
+- **Resposta**: todo desvio responde, tomado ou não, para o ROB marcar a
+  instrução como terminada. Em erro de previsão, `resp` e `redirect` saem no
+  mesmo ciclo, com a mesma idade: o ROB faz o flush quando o desvio chega à
+  cabeça, e o desvio faz commit (inclusive o link do `jalr`). Contrato testado
+  no `retire_team_tb`, casos S4 e S6.
+- **`result`**: `pc + 4` (o link, que só o `jalr` escreve); o alvo, em exceção.
+- **`wr_en`**: repassado. Só o `jalr` com `rd != x0` chega com `wr_en = 1`.
+- **Exceção**: um alvo **tomado** que não é múltiplo de 4 gera
+  `exception = 1` com `cause = CAUSE_INST_MISALIGNED`, o alvo em `result` (vira
+  o `mtval`), e sem `redirect`. Um desvio não tomado nunca gera exceção.
+  `CAUSE_INST_MISALIGNED` é um nome a mais para o valor 0 no `execute_pkg`: o
+  código RISC-V dessa exceção é 0, o mesmo de `CAUSE_NONE`, e o bit `exception`
+  distingue os dois.
+- Campo ignorado: `use_imm`.
+
+### Operações
+
+| `op` | Tomado quando | Alvo |
+|---|---|---|
+| `BR_BEQ` / `BR_BNE` | `src1 == src2` / `src1 != src2` | `pc + imm` |
+| `BR_BLT` / `BR_BGE` | `src1 < src2` / `>=`, com sinal | `pc + imm` |
+| `BR_BLTU` / `BR_BGEU` | `src1 < src2` / `>=`, sem sinal | `pc + imm` |
+| `BR_JALR` | sempre | `(src1 + imm)` com o bit 0 zerado |
+
+Comparações e somas em `XLEN` bits.
+
+### Pendências
+
+1. **Redirect antecipado ao Fetch (versão 2)**: o PC correto vai ao Fetch já na
+   execução, o caminho novo espera no Decode até o desvio fazer commit, e os
+   desvios saem em ordem da RS INT. Depende do Fetch, do Decode e do
+   `retire_team`.
+2. **Atualização do preditor**, quando houver um: uma porta a mais com o
+   resultado de todo desvio (PC, tomado, alvo), não só dos errados.
+
+### Teste
+
+`make test T=branch_unit` — `tb/unit/branch_unit_tb.sv`: cada desvio tomado e
+não tomado (inclusive operandos iguais em `BLT`/`BGE`), com sinal x sem sinal
+no mesmo par de valores, operandos que só diferem acima do bit 31, desvio para
+trás, `jalr` (bit 0 zerado, link, `rd = x0`, mesmo registrador como fonte e
+destino), previsão certa sem redirect, erro de previsão nos dois sentidos e com
+alvo errado, alvo desalinhado (tomado e não tomado), back-pressure sem
+redirect antecipado, flush com instrução mais antiga (sobrevive com o redirect)
+e mais nova (morre sem redirect), flush no wraparound de `age` e 500 desvios
+aleatórios contra um modelo de referência, com back-pressure aleatório.
