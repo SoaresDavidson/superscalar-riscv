@@ -213,7 +213,7 @@ module load_buffer
         re_dst_tag = '0;
         re_age     = '0;
         for (int i = 0; i < N; i++) begin
-            op_i       = ent_op[i];
+            op_i       = exec_op_t'(ent_op[i]);
             re_addr    = re_addr    | (ent_addr[i]    & {XLEN{re_win[i]}});
             re_op      = re_op      | ($bits(exec_op_t)'(op_i) & {$bits(exec_op_t){re_win[i]}});
             re_color   = re_color   | (ent_color[i]   & {SB_PTR_W{re_win[i]}});
