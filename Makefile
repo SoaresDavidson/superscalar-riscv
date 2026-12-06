@@ -103,9 +103,12 @@ lint:
 
 # Runs as the host user so the outputs in runs/ are not owned by root.
 # --run-example refuses to overwrite an existing copy, hence the rm.
+# -it gives the container a terminal, so LibreLane prints its log in color.
+# Only this target has it: docker refuses -it when stdin is not a terminal,
+# which is the case for librelane-run/% under -j or from librelane-watch.
 librelane: librelane-image | $(BUILD)
 	$(if $(LIBRELANE_CONFIG),,rm -rf $(BUILD)/spm)
-	$(LIBRELANE_RUN) -w /work/$(BUILD) $(LIBRELANE_IMAGE) librelane $(LIBRELANE_ARGS)
+	$(LIBRELANE_RUN) -it -w /work/$(BUILD) $(LIBRELANE_IMAGE) librelane $(LIBRELANE_ARGS)
 
 # A separate target so that, under -j, the image is built once before any run.
 librelane-image:
