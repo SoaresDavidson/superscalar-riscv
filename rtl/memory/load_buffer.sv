@@ -175,7 +175,7 @@ module load_buffer
     assign reissue_valid   = reissue_found && !flush;
     assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (reissue_best < lb_ptr_idx(head)), (LB_PTR_W - 1)'(reissue_best)});
     assign reissue_addr    = ent_addr[reissue_best];
-    assign reissue_op      = ent_op[reissue_best];
+    assign reissue_op      = exec_op_t'(ent_op[reissue_best]);
     assign reissue_color   = ent_color[reissue_best];
     assign reissue_dst_tag = ent_dst_tag[reissue_best];
     assign reissue_age     = ent_age[reissue_best];
@@ -188,8 +188,8 @@ module load_buffer
         n_alloc  = 0;
         n_commit = 0;
         for (int k = 0; k < W; k++) begin
-            n_alloc  = n_alloc + lb_alloc[k];
-            n_commit = n_commit + ld_commit[k];
+            n_alloc  = n_alloc + 32'(lb_alloc[k]);
+            n_commit = n_commit + 32'(ld_commit[k]);
         end
     end
 

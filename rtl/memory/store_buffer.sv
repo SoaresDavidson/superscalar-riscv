@@ -173,8 +173,8 @@ module store_buffer
     n_alloc  = 0;
     n_commit = 0;
     for (int k = 0; k < W; k++) begin
-      n_alloc  = n_alloc  + sb_alloc[k];
-      n_commit = n_commit + st_commit[k];
+      n_alloc  = n_alloc  + 32'(sb_alloc[k]);
+      n_commit = n_commit + 32'(st_commit[k]);
     end
   end
 
