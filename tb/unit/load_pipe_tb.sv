@@ -270,13 +270,20 @@ module load_pipe_tb;
   // ---------------------------------------------------------------------------
   // Cases
   // ---------------------------------------------------------------------------
-  exec_op_t ops [7] = '{AGU_LB, AGU_LBU, AGU_LH, AGU_LHU, AGU_LW, AGU_LWU, AGU_LD};
-  int       sizes [7] = '{1, 1, 2, 2, 4, 4, 8};
+  // Icarus 12.0 takes no assignment pattern on an unpacked array, not even in
+  // a declaration: both tables are filled element by element below.
+  exec_op_t ops [7];
+  int       sizes [7];
   int       n_cycles;
   logic     got;
 
   initial begin
     checks = 0;
+
+    ops[0] = AGU_LB;  ops[1] = AGU_LBU; ops[2] = AGU_LH; ops[3] = AGU_LHU;
+    ops[4] = AGU_LW;  ops[5] = AGU_LWU; ops[6] = AGU_LD;
+    sizes[0] = 1; sizes[1] = 1; sizes[2] = 2; sizes[3] = 2;
+    sizes[4] = 4; sizes[5] = 4; sizes[6] = 8;
 
     // P1: after reset nothing moves.
     cur = "P1 reset";
