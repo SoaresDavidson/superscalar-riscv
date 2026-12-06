@@ -28,7 +28,7 @@ comandos (alocar, promover, liberar, restaurar no flush). Em `ROBRename` o ROB
 | `rs_ready` | entrada | a Reservation Station tem entrada livre |
 | `dispatch_ready` | saída | há tag livre, ou a instrução não precisa de tag |
 | `src_ready`, `src1_tag`, `src2_tag` | saída | resolução das fontes: só tag e pronto, sem valor (o valor sai pelas portas `read_tag`) |
-| `dst_tag` | saída | tag nova alocada para `rd` |
+| `dst_tag` | saída | tag nova alocada para `rd`; 0 quando o slot não aloca (sem destino ou `rd = x0`) |
 | `old_tag` | saída | `map[rd]` de antes da alocação |
 
 A instrução entra quando `dispatch_valid && dispatch_ready && rob_ready &&

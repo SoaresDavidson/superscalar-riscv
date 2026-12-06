@@ -82,6 +82,7 @@ pelos loads.
 | `*_req_valid` | saída | há uma instrução pronta para a FU |
 | `*_req_ready` | entrada | a FU aceita; transferência na borda com os dois em 1 |
 | `*_req` | saída | `fu_req_t` da instrução selecionada |
+| `agu_req_lsq_idx`, `agu_req_color` | saída | só na `rs_mem`: `lsq_idx` e `color` da entrada selecionada, ao lado do `agu_req` (decisão 17). Vão para `req_lsq_idx`/`req_color` da `agu` |
 | `*_read_tag[2]` | saída | tags das fontes 1 e 2 da instrução selecionada |
 | `*_read_valid[2]` | entrada | não usada: sai sempre 1 na emissão (`RS.md`) |
 | `*_read_data[2]` | entrada | valores lidos; vão para `src1` e `src2` do `fu_req_t` |
@@ -97,7 +98,7 @@ As entradas guardam só tags (decisão 16 da wiki). Todo ciclo:
 |---|---|
 | Alocação | a k-ésima instrução com `wr = 1` ocupa a k-ésima entrada livre no começo do ciclo, contando da entrada 0 |
 | Wakeup | uma fonte com `ready = 0` fica pronta na borda em que um barramento traz `wb_valid = 1` e a sua tag; vale também para a entrada escrita no mesmo ciclo |
-| Seleção | por FU, a entrada pronta (`busy` e as duas fontes prontas) de menor índice; os bits de pronto são os registrados, então quem acorda num ciclo só sai no seguinte |
+| Seleção | RS INT: por FU, a entrada pronta (`busy` e as duas fontes prontas) de menor índice. RS MEM: um acesso por ciclo para a única AGU, loads primeiro e, entre iguais, o mais antigo pelo `age`. Os bits de pronto são os registrados, então quem acorda num ciclo só sai no seguinte |
 | Emissão | as tags da entrada selecionada vão para `*_read_tag`; o `fu_req_t` sai no mesmo ciclo com `read_data`; na transferência a entrada fica livre |
 | Livres | `free` conta `busy = 0` no começo do ciclo; a entrada liberada por uma emissão aparece no ciclo seguinte |
 | Reset e flush | esvaziam todas as entradas, inclusive uma escrita do mesmo ciclo |
@@ -124,11 +125,9 @@ Ver `docs/rs/RS.md`, "Pontos em aberto". As que mudam esta interface:
 
 - **Organização e tamanhos** (item 0): proposta enviada ao grupo; falta o
   registro em `Decisoes-de-Projeto`.
-- **Seleção pela mais antiga** (item 1): o `age` já chega do ROB pelo
-  dispatch; a seleção continua pelo índice.
+- **Seleção pela mais antiga** (item 1): na RS INT a seleção continua pelo
+  índice; a RS MEM já usa o `age`.
 - **Flush seletivo** (item 3): exigiria uma entrada `flush_age`.
-- **Ordem na RS MEM** (item 4): hoje loads e stores saem pelo menor índice,
-  sem respeitar a ordem do programa.
 - **`pred_taken` / `pred_target`**: chegam em zero até o Fetch prever desvios.
 
 ## Testes
@@ -136,13 +135,16 @@ Ver `docs/rs/RS.md`, "Pontos em aberto". As que mudam esta interface:
 | Testbench | Casos | Verificações |
 |---|---|---|
 | `tb/unit/rs_int_tb.sv` | R1 a R13 | 71 |
-| `tb/unit/rs_mem_tb.sv` | M1 a M13 | 68 |
+| `tb/unit/rs_mem_tb.sv` | M1 a M15 | 107 |
 | `tb/integration/backend_tb.sv` | programa de 42 instruções do Decode ao commit, com ALU, AGU, Rename e ROB reais | fluxo de commit inteiro |
 
 Os dois cobrem reset, escrita e emissão com conferência dos campos, RS cheia,
-tempo do wakeup, anúncio no mesmo ciclo da escrita, seleção pelo menor índice,
+tempo do wakeup, anúncio no mesmo ciclo da escrita, seleção,
 back-pressure, `free` contado no começo do ciclo, alocação com buracos, flush
 (com escrita e requisição parada no mesmo ciclo) e reuso de tag depois do
 flush. O `rs_int_tb` cobre também duas fontes acordadas por barramentos
 diferentes e ALU e Branch Unit emitindo no mesmo ciclo; o `rs_mem_tb`, os
-campos de load e de store e o store esperando o dado.
+campos de load e de store, o store esperando o dado e a seleção da RS MEM:
+loads antes de stores (inclusive de um store mais antigo), o mais antigo entre
+iguais, a volta do `age` e um store esperando enquanto chegam loads prontos.
+No `rs_int_tb`, a seleção é pelo menor índice.

@@ -1,0 +1,76 @@
+{
+  "meta": {
+    "version": 1,
+    "flow": "Classic",
+    "substituting_steps": {
+      "KLayout.Render": null
+    }
+  },
+  "DESIGN_NAME": "data_mem_sram",
+  "VERILOG_FILES": [
+    "dir::../execute/execute_pkg.sv",
+    "dir::memory_pkg.sv",
+    "dir::sky130/data_mem_sram.sv"
+  ],
+  "USE_SLANG": true,
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 25,
+  "SYNTH_ABC_BUFFERING": true,
+  "FP_SIZING": "absolute",
+  "DIE_AREA": [
+    0,
+    0,
+    1000,
+    1300
+  ],
+  "PL_TARGET_DENSITY_PCT": 40,
+  "RUN_KLAYOUT_XOR": false,
+  "MACROS": {
+    "sky130_sram_2kbyte_1rw1r_32x512_8": {
+      "gds": [
+        "pdk_dir::libs.ref/sky130_sram_macros/gds/sky130_sram_2kbyte_1rw1r_32x512_8.gds"
+      ],
+      "lef": [
+        "pdk_dir::libs.ref/sky130_sram_macros/lef/sky130_sram_2kbyte_1rw1r_32x512_8.lef"
+      ],
+      "lib": {
+        "*": [
+          "pdk_dir::libs.ref/sky130_sram_macros/lib/sky130_sram_2kbyte_1rw1r_32x512_8_TT_1p8V_25C.lib"
+        ]
+      },
+      "vh": [
+        "dir::sky130/sky130_sram_2kbyte_1rw1r_32x512_8.v"
+      ],
+      "instances": {
+        "g_half[0].u_sram": {
+          "location": [
+            145.7,
+            150
+          ],
+          "orientation": "N"
+        },
+        "g_half[1].u_sram": {
+          "location": [
+            145.7,
+            760
+          ],
+          "orientation": "N"
+        }
+      }
+    }
+  },
+  "PDN_MACRO_CONNECTIONS": [
+    "g_half.*u_sram VPWR VGND vccd1 vssd1"
+  ],
+  "FP_MACRO_HORIZONTAL_HALO": 20,
+  "FP_MACRO_VERTICAL_HALO": 20,
+  "PDN_HORIZONTAL_HALO": 20,
+  "PDN_VERTICAL_HALO": 20,
+  "GRT_MACRO_EXTENSION": 2,
+  "RUN_KLAYOUT_STREAMOUT": false,
+  "RUN_KLAYOUT_DRC": false,
+  "MAGIC_DRC_USE_GDS": true,
+  "MAGIC_DRC_MAGLEFS": [
+    "pdk_dir::libs.ref/sky130_sram_macros/maglef/sky130_sram_2kbyte_1rw1r_32x512_8.mag"
+  ]
+}

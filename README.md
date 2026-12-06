@@ -35,6 +35,7 @@ na wiki.
 | `make test T=register_rename` | Roda só um testbench |
 | `make test T="register_rename rob"` | Roda uma lista de testbenches |
 | `make register_rename` | Atalho: o nome do teste também é um alvo |
+| `make test-sram` | Roda o `data_mem_tb` sobre as macros SRAM do sky130 (modelo da macro em `rtl/memory/sky130/`) |
 | `make lint` | Verifica todo o RTL com o Verilator |
 | `make clean` | Apaga a pasta `build/` com os simuladores gerados |
 
@@ -57,22 +58,40 @@ Exemplo: criar `tb/unit/rob_tb.sv` com `module rob_tb;` já faz
 
 ### Docker
 
-use docker para não precisar instalar as dependências. O Makefile detecta se está rodando dentro de um container e ajusta os caminhos de montagem. Para rodar o Makefile dentro do container, rode:
+Para não instalar as ferramentas na máquina, use a imagem do `Dockerfile`, que
+traz Icarus Verilog, Verilator e make. Construa uma vez:
 
 ```sh
 docker build -t superscalar-riscv .
 ```
 
-depois disso, rode o container com o diretório atual montado em `/workdir`:
+e rode os alvos do Makefile com o repositório montado em `/work`:
 
 ```sh
-docker run --rm -it -v $(pwd):/workdir superscalar-riscv
+docker run --rm -v "$PWD":/work superscalar-riscv            # make test
+docker run --rm -v "$PWD":/work superscalar-riscv make lint
+docker run --rm -it -v "$PWD":/work superscalar-riscv bash   # shell no container
 ```
 
-esse comando abre um shell dentro do container, com o diretório atual montado em `/workdir`. A partir daí, você pode rodar os comandos do Makefile normalmente, como `make test` ou `make lint`.
-exemplo de uso:
+### Síntese física (LibreLane)
+
+`make librelane` roda o LibreLane 3.0.17 dentro da imagem oficial
+(`Dockerfile.librelane`). A máquina precisa só de docker e de um PDK baixado pelo
+Ciel em `~/.ciel` (outro caminho: `make librelane PDK_ROOT=/caminho`).
+
+Sem argumentos, `make librelane` roda o exemplo `spm` do LibreLane em
+`build/spm`, só para conferir que o flow e o PDK funcionam. O topo
+`rtl/core` ainda não tem config: a Branch Unit e o Memory não existem e
+aparecem nele como portas. Para rodar o flow de um bloco, passe a config dele, com caminho a
+partir da raiz do repositório:
 
 ```sh
-docker run --rm -it -v $(pwd):/workdir superscalar-riscv make test #roda todos os testes
-docker run --rm -it -v $(pwd):/workdir superscalar-riscv make lint #roda o verificador de lint
+make librelane                                     # exemplo spm
+make librelane LIBRELANE_CONFIG=rtl/rename/config.json   # bloco de rename
+make librelane-all -j4                             # todas as configs rtl/*/config*.json
+make -s librelane-status                           # progresso da última rodada de cada config
+make librelane-watch                               # o mesmo, ao vivo e navegável (j/k, Enter abre os logs, x roda a config)
+make librelane-watch LIBRELANE_CONFIGS='rtl/memory/config-*.json'  # só algumas configs
 ```
+
+Os resultados ficam em `runs/`, ao lado da config.
