@@ -94,8 +94,6 @@ module core_tb #(
   logic       dmem_wr_valid, dmem_wr_ready;
   xlen_t      dmem_wr_addr, dmem_wr_data;
   logic [7:0] dmem_wr_strb;
-  logic       mem_viol_valid;
-  age_t       mem_viol_age;
 
   logic [W-1:0] commit_valid;
   reg_t [W-1:0] commit_rd;
@@ -111,7 +109,6 @@ module core_tb #(
       .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
       .dmem_rd_resp_valid, .dmem_rd_resp_data,
       .dmem_wr_valid, .dmem_wr_ready, .dmem_wr_addr, .dmem_wr_data, .dmem_wr_strb,
-      .mem_viol_valid, .mem_viol_age,
       .commit_valid, .commit_rd, .commit_tag, .rob_empty
   );
 
@@ -315,7 +312,7 @@ module core_tb #(
       for (int p = 0; p < 3; p++)
         if (u_core.wb_valid[p]) val_by_tag[u_core.wb_tag[p]] = u_core.wb_data[p];
 
-      if (mem_viol_valid) n_viol++;
+      if (u_core.viol_valid) n_viol++;
 
       if (u_core.flush) begin
         n_flush++;
