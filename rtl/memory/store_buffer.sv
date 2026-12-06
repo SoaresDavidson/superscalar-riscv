@@ -123,6 +123,18 @@ module store_buffer
   // ---------------------------------------------------------------------------
   logic [SB_PTR_W-2:0] hd;   // index of the head entry
   assign hd        = (SB_PTR_W-1)'(sb_ptr_idx(head));
+
+  // Entries written by the always_ff below. Computed here, not inside it: a
+  // function call in the index of a nonblocking write makes version 5.032 of
+  // the linter abort with an internal error (V3Delayed, "Multiple Write refs
+  // on LHS of NBA").
+  logic [SB_PTR_W-2:0] st_i;          // entry the AGU fills
+  logic [SB_PTR_W-2:0] alloc_i [W];   // entry reserved by bundle slot g
+  assign st_i      = (SB_PTR_W-1)'(sb_ptr_idx(sb_ptr_t'(st_idx)));
+  for (genvar g = 0; g < W; g++) begin : g_alloc_i
+    assign alloc_i[g] = (SB_PTR_W-1)'(sb_ptr_idx(sb_ptr_add(tail, g)));
+  end
+
   assign wr_valid  = (commit_ptr != head);
   assign wr_addr   = {ent_dw[hd], 3'b000};   // back to a byte address: start of the word
   assign wr_data   = ent_lane[hd];
@@ -173,8 +185,8 @@ module store_buffer
     n_alloc  = 0;
     n_commit = 0;
     for (int k = 0; k < W; k++) begin
-      n_alloc  = n_alloc  + sb_alloc[k];
-      n_commit = n_commit + st_commit[k];
+      n_alloc  = n_alloc  + 32'(sb_alloc[k]);
+      n_commit = n_commit + 32'(st_commit[k]);
     end
   end
 
@@ -222,14 +234,14 @@ module store_buffer
       end else begin
         // Execution: the AGU fills the store's reserved entry.
         if (st_valid && !st_exc) begin
-          ent_state[sb_ptr_idx(sb_ptr_t'(st_idx))]     <= S_FIN;
-          ent_addr[sb_ptr_idx(sb_ptr_t'(st_idx))] <= st_addr;
-          ent_data[sb_ptr_idx(sb_ptr_t'(st_idx))] <= st_data;
-          ent_op[sb_ptr_idx(sb_ptr_t'(st_idx))]   <= st_op;
+          ent_state[st_i] <= S_FIN;
+          ent_addr[st_i]  <= st_addr;
+          ent_data[st_i]  <= st_data;
+          ent_op[st_i]    <= st_op;
         end
         // Reservation: entries from the tail.
         for (int j = 0; j < W; j++)
-          if (j < n_alloc) ent_state[sb_ptr_idx(sb_ptr_add(tail, j))] <= S_RES;
+          if (j < n_alloc) ent_state[alloc_i[j]] <= S_RES;
         tail <= sb_ptr_add(tail, n_alloc);
       end
     end

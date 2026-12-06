@@ -239,16 +239,26 @@ module load_buffer
         n_alloc  = 0;
         n_commit = 0;
         for (int k = 0; k < W; k++) begin
-            n_alloc  = n_alloc + lb_alloc[k];
-            n_commit = n_commit + ld_commit[k];
+            n_alloc  = n_alloc + 32'(lb_alloc[k]);
+            n_commit = n_commit + 32'(ld_commit[k]);
         end
     end
 
     lb_ptr_t head_next;
     assign head_next = lb_ptr_add(head, n_commit);
 
+    // Entries written by the always_ff below. Computed here, not inside it: a
+    // function call in the index of a nonblocking write makes version 5.032 of
+    // the linter abort with an internal error (V3Delayed, "Multiple Write refs
+    // on LHS of NBA").
     logic [LB_PTR_W-2:0] ex_i;  // entry of the executing load
+    logic [LB_PTR_W-2:0] commit_i[W];  // entry freed by commit slot g
+    logic [LB_PTR_W-2:0] alloc_i [W];  // entry reserved by bundle slot g
     assign ex_i = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_t'(ex_idx)));
+    for (genvar g = 0; g < W; g++) begin : g_slot_i
+        assign commit_i[g] = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_add(head, g)));
+        assign alloc_i[g]  = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_add(tail, g)));
+    end
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -260,7 +270,7 @@ module load_buffer
             end
         end else begin
             // Commit: the oldest loads leave.
-            for (int j = 0; j < W; j++) if (j < n_commit) ent_state[lb_ptr_idx(lb_ptr_add(head, j))] <= S_FREE;
+            for (int j = 0; j < W; j++) if (j < n_commit) ent_state[commit_i[j]] <= S_FREE;
             head <= head_next;
 
             if (flush) begin
@@ -297,8 +307,8 @@ module load_buffer
                 // Reservation: entries from the tail.
                 for (int j = 0; j < W; j++)
                 if (j < n_alloc) begin
-                    ent_state[lb_ptr_idx(lb_ptr_add(tail, j))] <= S_RES;
-                    ent_ready[lb_ptr_idx(lb_ptr_add(tail, j))] <= 1'b0;
+                    ent_state[alloc_i[j]] <= S_RES;
+                    ent_ready[alloc_i[j]] <= 1'b0;
                 end
                 tail <= lb_ptr_add(tail, n_alloc);
             end
