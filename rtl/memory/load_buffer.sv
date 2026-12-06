@@ -168,9 +168,12 @@ module load_buffer
     localparam int LEVELS = $clog2(N);
     localparam int IDX_W  = (LEVELS > 0) ? LEVELS : 1;
 
-    logic             nt_v  [2*NP];
-    logic [IDX_W-1:0] nt_idx[2*NP];
-    age_t             nt_age[2*NP];
+    // split_var: every node reads its children in the same array, which the
+    // 5.032 linter reports as a combinational loop (UNOPTFLAT) unless the
+    // array is split into one variable per node.
+    logic             nt_v  [2*NP] /*verilator split_var*/;
+    logic [IDX_W-1:0] nt_idx[2*NP] /*verilator split_var*/;
+    age_t             nt_age[2*NP] /*verilator split_var*/;
 
     for (genvar i = 0; i < NP; i++) begin : g_leaf
         if (i < N) begin : g_real
