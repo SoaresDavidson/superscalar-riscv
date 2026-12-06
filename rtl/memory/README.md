@@ -118,8 +118,8 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
   *esperando* não entram: ainda não leram nada.
 - No `core`, `viol_valid`/`viol_age` vão às entradas de mesmo nome do
   `retire_team`, que marca o store e faz o flush no commit dele, com o Fetch
-  recomeçando em `pc_do_store + 4` (decisão 17). O `core` também os expõe nas
-  portas `mem_viol_*`, só para observação.
+  recomeçando em `pc_do_store + 4` (decisão 17). O `core` não os expõe em
+  porta; os testbenches leem `u_core.viol_valid` por hierarquia.
 - No flush, todas as entradas sem commit voltam a *livre*, e o `tail` vai para
   o `head` (depois do `ld_commit` do mesmo ciclo).
 

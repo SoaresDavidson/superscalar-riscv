@@ -68,14 +68,13 @@ leitura vem do `load_pipe`; a escrita, do `store_buffer`.
 
 ### Violação de ordem de memória
 
-| Porta | Dir. | Significado |
-|---|---|---|
-| `mem_viol_valid`, `mem_viol_age` | saída | cópia de `viol_valid`/`viol_age` do `load_buffer`, só para observação: um store executou depois de um load mais novo que leu os mesmos bytes |
-
-O mesmo sinal vai às entradas `viol_valid`/`viol_age` do `retire_team`. O ROB
+Não há porta. As saídas `viol_valid`/`viol_age` do `load_buffer` (um store
+executou depois de um load mais novo que leu os mesmos bytes) vão direto às
+entradas de mesmo nome do `retire_team`, por fios internos do `core`. O ROB
 marca a entrada do store e, no commit dele, descarta tudo que é mais novo e
 manda o Fetch para `pc_do_store + 4`, sem trap (decisão 17). Uma violação é um
-evento normal; os testbenches só a contam.
+evento normal; os testbenches só a contam, lendo `u_core.viol_valid` por
+hierarquia.
 
 ### Observação
 
