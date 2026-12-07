@@ -130,7 +130,10 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
   mexem na matriz; os bits de uma entrada livre ficam velhos, a seleção os
   ignora (só olha entradas prontas) e a próxima reserva os reescreve. A
   vencedora é `pronta[i] & AND_j(!pronta[j] | mais_antiga[i][j])`, um one-hot
-  que escolhe as saídas `reissue_*` por AND-OR.
+  que escolhe a entrada inteira por AND-OR. Cada entrada guarda o load como
+  executou, num `ld_info_t` (`idx`, `addr`, `op`, `color`, `dst_tag`, `age`),
+  e `reissue` é esse struct. O `idx` guardado é o próprio ponteiro da
+  entrada, com o bit de volta, que não muda enquanto ela está em uso.
 - A violação compara o store que executa com os loads *finished* mais novos
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.

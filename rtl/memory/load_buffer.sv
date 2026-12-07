@@ -59,8 +59,6 @@ module load_buffer
     lsq_idx_t ex_idx;
     xlen_t    ex_addr;
     exec_op_t ex_op;
-    sb_ptr_t  ex_color;
-    tag_t     ex_dst_tag;
     age_t     ex_age;
     logic     ex_fw_match;
     logic     ex_fw_full;
@@ -68,12 +66,13 @@ module load_buffer
     assign ex_idx      = ex.ld.idx;
     assign ex_addr     = ex.ld.addr;
     assign ex_op       = ex.ld.op;
-    assign ex_color    = ex.ld.color;
-    assign ex_dst_tag  = ex.ld.dst_tag;
     assign ex_age      = ex.ld.age;
     assign ex_fw_match = ex.fw.match;
     assign ex_fw_full  = ex.fw.full;
     assign ex_fw_idx   = ex.fw.idx;
+
+    ld_info_t ex_ld;  // the whole load, kept in its entry
+    assign ex_ld = ex.ld;
 
     logic unused_ex;  // the forwarded data goes to the load pipe only
     assign unused_ex = &{1'b0, ex.fw.data};
@@ -98,11 +97,10 @@ module load_buffer
     lb_ptr_t head, tail;
     logic [1:0] ent_state[N];
     logic ent_ready[N];  // waiting, and its store has left: reissue it
-    xlen_t ent_addr[N];
-    exec_op_t ent_op[N];
-    sb_ptr_t ent_color[N];
-    tag_t ent_dst_tag[N];
-    age_t ent_age[N];
+    // The load as it executed: index, address, op, color, dst_tag, age. The
+    // index is the entry's own pointer, wrap bit included, which does not
+    // change while the entry is in use: the reissue hands it back as is.
+    ld_info_t ent_ld[N];
     sb_ptr_t ent_st_blocking_idx[N];  // store buffer index of the store a waiting load waits for
 
     // Counts are logic [31:0], not int unsigned: int is a 2-state type with an
@@ -140,10 +138,14 @@ module load_buffer
     for (genvar i = 0; i < N; i++) begin : g_view
         logic [     7:0] m;
         logic [XLEN-4:0] dw;
-        assign m = byte_mask(ent_addr[i], ent_op[i]);
-        assign dw = dw_of(ent_addr[i]);
+        ld_info_t ld;  // a copy: Icarus aborts on ent_ld[i].addr
+        logic     unused_ld;  // the violation check needs no index, color or tag
+        assign ld = ent_ld[i];
+        assign unused_ld = &{1'b0, ld.idx, ld.color, ld.dst_tag};
+        assign m  = byte_mask(ld.addr, ld.op);
+        assign dw = dw_of(ld.addr);
         assign ent_viol[i] = (ent_state[i] == S_FIN) && age_is_younger(
-            ent_age[i], sx_age
+            ld.age, sx_age
         ) && (dw == st_dw) && ((m & st_mask) != '0);
         assign ent_wake[i] = (ent_state[i] == S_WAIT) && ret_valid && (ent_st_blocking_idx[i] == ret_idx);
         assign ent_reissue[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
@@ -196,7 +198,9 @@ module load_buffer
     // reserved in the same cycle, the lower slot is older. Commit and flush
     // leave the bits alone: a free entry's bits are stale, never read by the
     // selection (ent_reissue masks them), and rewritten when it is reserved.
-    // Selection is one AND per entry, with no comparison of ages.
+    // Selection reads the full matrix, older[i][j] for every pair, and the
+    // winner's load leaves through a one-hot AND-OR of whole ld_info_t entries:
+    // one AND per entry, no comparison of ages, no index to rebuild.
     // ---------------------------------------------------------------------------
     localparam int SLOT_W = $clog2(W) + 1;
 
@@ -237,51 +241,36 @@ module load_buffer
         end
     end
 
-    logic reissue_win[N];  // one-hot: the oldest entry ready for reissue
+    // Full view of the matrix: older[i][j] = "entry i is older than entry j".
+    logic older[N][N];
+    always_comb begin
+        for (int i = 0; i < N; i++)
+        for (int j = 0; j < N; j++)
+            older[i][j] = (i < j) ? ent_older[i][j] : (i > j) ? !ent_older[j][i] : 1'b0;
+    end
+
+    // The oldest ready entry: ready, and older than every other ready entry.
+    logic reissue_win[N];  // one-hot
     always_comb begin
         for (int i = 0; i < N; i++) begin
             reissue_win[i] = ent_reissue[i];
             for (int j = 0; j < N; j++)
-            if (j != i && ent_reissue[j] && !((i < j) ? ent_older[i][j] : !ent_older[j][i]))
-                reissue_win[i] = 1'b0;
+            if (j != i && ent_reissue[j] && !older[i][j]) reissue_win[i] = 1'b0;
         end
     end
 
-    // One-hot AND-OR mux of the winner's fields.
-    logic                         reissue_found;
-    logic [         LB_PTR_W-2:0] reissue_best;
-    xlen_t                        rs_addr;
-    logic [$bits(exec_op_t)-1:0]  rs_op;
-    sb_ptr_t                      rs_color;
-    tag_t                         rs_dst_tag;
-    age_t                         rs_age;
-
+    // One-hot AND-OR mux of the winner's whole entry.
+    logic reissue_found;
     always_comb begin
         reissue_found = 1'b0;
-        reissue_best  = '0;
-        rs_addr       = '0;
-        rs_op         = '0;
-        rs_color      = '0;
-        rs_dst_tag    = '0;
-        rs_age        = '0;
+        reissue       = '0;
         for (int i = 0; i < N; i++) begin
             reissue_found = reissue_found | reissue_win[i];
-            reissue_best  = reissue_best | ({(LB_PTR_W - 1) {reissue_win[i]}} & (LB_PTR_W - 1)'(i));
-            rs_addr       = rs_addr | ({XLEN{reissue_win[i]}} & ent_addr[i]);
-            rs_op         = rs_op | ({$bits(exec_op_t) {reissue_win[i]}} & ent_op[i]);
-            rs_color      = rs_color | ({SB_PTR_W{reissue_win[i]}} & ent_color[i]);
-            rs_dst_tag    = rs_dst_tag | ({$bits(tag_t) {reissue_win[i]}} & ent_dst_tag[i]);
-            rs_age        = rs_age | ({$bits(age_t) {reissue_win[i]}} & ent_age[i]);
+            reissue       = reissue | ({$bits(ld_info_t){reissue_win[i]}} & ent_ld[i]);
         end
     end
 
-    assign reissue_valid   = reissue_found && !flush;
-    assign reissue.idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (int'(reissue_best) < lb_ptr_idx(head)), reissue_best});
-    assign reissue.addr    = rs_addr;
-    assign reissue.op      = exec_op_t'(rs_op);
-    assign reissue.color   = rs_color;
-    assign reissue.dst_tag = rs_dst_tag;
-    assign reissue.age     = rs_age;
+    assign reissue_valid = reissue_found && !flush;
 
     // ---------------------------------------------------------------------------
     // Update
@@ -327,20 +316,18 @@ module load_buffer
                 for (int i = 0; i < N; i++) if (ent_wake[i]) ent_ready[i] <= 1'b1;
 
                 // Reissue taken: the load is in flight again until it re-executes.
-                if (reissue_valid && reissue_ready) begin
-                    ent_state[reissue_best] <= S_RES;
-                    ent_ready[reissue_best] <= 1'b0;
-                end
+                if (reissue_valid && reissue_ready)
+                    for (int i = 0; i < N; i++)
+                    if (reissue_win[i]) begin
+                        ent_state[i] <= S_RES;
+                        ent_ready[i] <= 1'b0;
+                    end
 
                 // Execution: finished, or waiting for the store that blocks it.
                 if (ex_valid) begin
                     ent_state[ex_i]   <= ex_done ? S_FIN : S_WAIT;
                     ent_ready[ex_i]   <= !ex_done && ex_wake_now;
-                    ent_addr[ex_i]    <= ex_addr;
-                    ent_op[ex_i]      <= ex_op;
-                    ent_color[ex_i]   <= ex_color;
-                    ent_dst_tag[ex_i] <= ex_dst_tag;
-                    ent_age[ex_i]     <= ex_age;
+                    ent_ld[ex_i]      <= ex_ld;
                     ent_st_blocking_idx[ex_i] <= ex_fw_idx;
                 end
 
