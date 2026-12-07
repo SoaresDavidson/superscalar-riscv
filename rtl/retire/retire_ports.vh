@@ -23,6 +23,9 @@
   input  wire [XC_PORTS*CAUSE_W-1:0] xc_cause,
   input  wire [XC_PORTS*XLEN-1:0]   xc_tval,
 
+  input  wire                       viol_valid,
+  input  wire [TAG_W-1:0]           viol_tag,
+
   input  wire                       br_kill_valid,
   input  wire [TAG_W-1:0]           br_kill_tag,
   output wire                       squash_valid,

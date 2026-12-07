@@ -6,6 +6,7 @@ module retire_commit_sel #(
     input  wire [LANES-1:0] h_valid,
     input  wire [LANES-1:0] h_done,
     input  wire [LANES-1:0] h_exc,
+    input  wire [LANES-1:0] h_viol,
     input  wire [LANES-1:0] h_serial,
     input  wire [LANES-1:0] h_store,
     input  wire             lsu_q,
@@ -14,6 +15,7 @@ module retire_commit_sel #(
     output wire [LANES-1:0] cm_mask,
     output wire             head_adv,
     output wire [LANES-1:0] exc_lane,
+    output wire [LANES-1:0] viol_lane,
     output wire             exc_at_head
 );
 
@@ -37,13 +39,18 @@ module retire_commit_sel #(
       blocked[k] = blocked[k] | (h_store[k] & (st_run | ~lsu_q));
       rd_ok[k]   = h_exc[k] & xredir & ~sel_any;
       cm[k]      = h_valid[k] & h_done[k] & (~h_exc[k] | rd_ok[k]) & ~blocked[k] & sel_ok & ~fl_block;
-      sel_ok     = sel_ok & (~h_valid[k] | cm[k]) & ~(cm[k] & (h_serial[k] | h_exc[k]));
+      sel_ok     = sel_ok & (~h_valid[k] | cm[k]) & ~(cm[k] & (h_serial[k] | h_exc[k] | h_viol[k]));
       sel_any    = sel_any | cm[k];
       st_run     = st_run | (cm[k] & h_store[k]);
     end
   end
 
   assign cm_mask  = cm;
+
+  // A store marked by a memory-order violation commits normally, closes the
+  // commit group (younger lanes wait) and asks for the flush. At most one
+  // bit is set: nothing commits after it in the same cycle.
+  assign viol_lane = cm & h_viol;
 
   assign head_adv = (|cm) & ~(|(h_valid & ~cm));
 

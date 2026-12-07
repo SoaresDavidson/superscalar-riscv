@@ -14,13 +14,18 @@
 // it. Stores read src1 (base) and src2 (data).
 //
 // Cases:
-//   M1  reset                    M7  write + broadcast in the same cycle
-//   M2  load: write, issue, free M8  selection: lowest index first
-//   M3  store fields             M9  back-pressure (agu_req_ready = 0)
-//   M4  RS full (4 entries)      M10 free counts the start of the cycle
-//   M5  wakeup timing            M11 k-th instruction -> k-th free entry
-//   M6  store waits for its data M12 flush (with a write and a held request)
-//                                M13 tag reuse after flush
+//   M1  reset                    M8  selection: loads first, then the oldest
+//   M2  load: write, issue, free M9  back-pressure (agu_req_ready = 0)
+//   M3  store fields             M10 free counts the start of the cycle
+//   M4  RS full (4 entries)      M11 k-th instruction -> k-th free entry
+//   M5  wakeup timing            M12 flush (with a write and a held request)
+//   M6  store waits for its data M13 tag reuse after flush
+//   M7  write + broadcast        M14 age wrap in the selection
+//                                M15 a store waits while loads keep coming
+//
+// Side fields (lsq_idx, color): ld() and st() derive them from the entry's
+// own tags, so a monitor checks on every valid request that agu_req_lsq_idx
+// and agu_req_color come from the same entry as agu_req.
 
 // The testbench checks only some fields of agu_req.
 /* verilator lint_off UNUSEDSIGNAL */
@@ -50,6 +55,8 @@ module rs_mem_tb;
   logic [1:0][TAG_W-1:0]      agu_read_tag;
   logic [1:0]                 agu_read_valid;
   logic [1:0][XLEN-1:0]       agu_read_data;
+  lsq_idx_t                   agu_req_lsq_idx;
+  sb_ptr_t                    agu_req_color;
 
   initial forever #5 clk = ~clk;
 
@@ -89,6 +96,26 @@ module rs_mem_tb;
   // ---------------------------------------------------------------------------
   // Entries, as Dispatch builds them.
   // ---------------------------------------------------------------------------
+  // Side fields, derived from the entry's tags (see the header).
+  function automatic lsq_idx_t ld_idx(tag_t dst);   return lsq_idx_t'(dst ^ 6'h15); endfunction
+  function automatic sb_ptr_t  ld_color(tag_t dst); return sb_ptr_t'(dst + 6'd3);   endfunction
+  function automatic lsq_idx_t st_idx(tag_t data);  return lsq_idx_t'(data ^ 6'h0A); endfunction
+
+  // Monitor: the side fields follow the entry that agu_req comes from.
+  always @(negedge clk) begin
+    if (!reset && agu_req_valid) begin
+      checks++;
+      if (agu_req.op == AGU_LD) begin
+        if (agu_req_lsq_idx !== ld_idx(agu_req.dst_tag) ||
+            agu_req_color   !== ld_color(agu_req.dst_tag))
+          $fatal(1, "[%s] load dst %0d: lsq_idx %0d color %0d from another entry",
+                 cur, agu_req.dst_tag, agu_req_lsq_idx, agu_req_color);
+      end else if (agu_req_lsq_idx !== st_idx(agu_read_tag[1]) || agu_req_color !== '0)
+        $fatal(1, "[%s] store data tag %0d: lsq_idx %0d color %0d from another entry",
+               cur, agu_read_tag[1], agu_req_lsq_idx, agu_req_color);
+    end
+  end
+
   // ld rd, 16(base): writes dst; src2 is x0.
   function automatic rs_mem_entry_t ld(tag_t dst, tag_t base, logic rb);
     rs_mem_entry_t e;
@@ -102,6 +129,8 @@ module rs_mem_tb;
     e.imm        = 64'd16;
     e.dst_tag    = dst;
     e.wr_en      = 1'b1;
+    e.lsq_idx    = ld_idx(dst);
+    e.color      = ld_color(dst);
     return e;
   endfunction
 
@@ -118,7 +147,17 @@ module rs_mem_tb;
     e.imm        = -64'sd8;
     e.dst_tag    = '0;
     e.wr_en      = 1'b0;
+    e.lsq_idx    = st_idx(data);
+    e.color      = '0;
     return e;
+  endfunction
+
+  // The same entry with a program-order age.
+  function automatic rs_mem_entry_t aged(rs_mem_entry_t e, age_t a);
+    rs_mem_entry_t o;
+    o     = e;
+    o.age = a;
+    return o;
   endfunction
 
   // A load that never wakes during a case (tag 63 is never broadcast).
@@ -262,20 +301,46 @@ module rs_mem_tb;
     chk(agu_req_valid === 1'b1,         "woke while being written");
     chk(agu_req.dst_tag === TAG_W'(44), "the right entry issues");
 
-    // M8: three ready entries leave in index order, one per cycle.
-    cur = "M8 lowest index first";
+    // M8: a ready store (the oldest of all, in entry 0) and two ready loads.
+    // The loads go first, the older one (in the higher entry) before the
+    // other; the store leaves last.
+    cur = "M8 loads first, then the oldest";
     do_reset();
     wr = 3'b111;
-    wr_entry[0] = ld(TAG_W'(45), TAG_W'(11), 1'b1);
-    wr_entry[1] = st(TAG_W'(12), 1'b1, TAG_W'(13), 1'b1);
-    wr_entry[2] = ld(TAG_W'(46), TAG_W'(11), 1'b1);
+    wr_entry[0] = aged(st(TAG_W'(12), 1'b1, TAG_W'(13), 1'b1), age_t'(1));
+    wr_entry[1] = aged(ld(TAG_W'(45), TAG_W'(11), 1'b1), age_t'(3));
+    wr_entry[2] = aged(ld(TAG_W'(46), TAG_W'(11), 1'b1), age_t'(2));
     tick();
     idle();
-    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(45), "entry 0 first");
+    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(46), "the older load (entry 2) first");
     tick();
-    chk(agu_req_valid === 1'b1 && agu_req.op === AGU_SD,          "entry 1 next");
+    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(45), "the other load next");
     tick();
-    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(46), "entry 2 last");
+    chk(agu_req_valid === 1'b1 && agu_req.op === AGU_SD,          "the store last, though the oldest");
+    tick();
+    chk(agu_req_valid === 1'b0, "each issued once");
+    // a load in entry 0 and an older store in entry 1: the load still first
+    do_reset();
+    wr = 3'b011;
+    wr_entry[0] = aged(ld(TAG_W'(47), TAG_W'(11), 1'b1), age_t'(5));
+    wr_entry[1] = aged(st(TAG_W'(12), 1'b1, TAG_W'(13), 1'b1), age_t'(1));
+    tick();
+    idle();
+    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(47), "the load before an older store");
+    tick();
+    chk(agu_req_valid === 1'b1 && agu_req.op === AGU_SD,          "then the store");
+    tick();
+    chk(agu_req_valid === 1'b0, "each issued once");
+    // two ready stores: the older one first
+    do_reset();
+    wr = 3'b011;
+    wr_entry[0] = aged(st(TAG_W'(12), 1'b1, TAG_W'(13), 1'b1), age_t'(9));
+    wr_entry[1] = aged(st(TAG_W'(14), 1'b1, TAG_W'(15), 1'b1), age_t'(8));
+    tick();
+    idle();
+    chk(agu_req_valid === 1'b1 && agu_read_tag[1] === TAG_W'(15), "the older store (entry 1) first");
+    tick();
+    chk(agu_req_valid === 1'b1 && agu_read_tag[1] === TAG_W'(13), "then the other store");
     tick();
     chk(agu_req_valid === 1'b0, "each issued once");
 
@@ -400,6 +465,43 @@ module rs_mem_tb;
     idle();
     chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(42),
         "woken by the new broadcast");
+
+    // M14: ages across the wrap of the counter: 2^AGE_W - 1 is older than 1.
+    cur = "M14 age wrap";
+    do_reset();
+    wr = 3'b011;
+    wr_entry[0] = aged(ld(TAG_W'(48), TAG_W'(11), 1'b1), age_t'(1));
+    wr_entry[1] = aged(ld(TAG_W'(49), TAG_W'(11), 1'b1), '1);
+    tick();
+    idle();
+    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(49), "age 2^AGE_W - 1 is the older");
+    tick();
+    chk(agu_req_valid === 1'b1 && agu_req.dst_tag === TAG_W'(48), "then age 1");
+    tick();
+    chk(agu_req_valid === 1'b0, "each issued once");
+
+    // M15: a ready store waits while a ready load arrives every cycle, and
+    // issues in the first cycle with no ready load.
+    cur = "M15 store waits for the loads";
+    do_reset();
+    wr[0]       = 1'b1;
+    wr_entry[0] = aged(st(TAG_W'(12), 1'b1, TAG_W'(13), 1'b1), age_t'(1));
+    wr[1]       = 1'b1;
+    wr_entry[1] = aged(ld(TAG_W'(50), TAG_W'(11), 1'b1), age_t'(2));
+    tick();
+    for (int k = 0; k < 3; k++) begin
+      wr          = 3'b001;
+      wr_entry[0] = aged(ld(TAG_W'(51 + k), TAG_W'(11), 1'b1), age_t'(3 + k));
+      settle();
+      chk(agu_req_valid === 1'b1 && agu_req.op === AGU_LD, $sformatf("cycle %0d: a load goes", k));
+      tick();
+    end
+    idle();
+    chk(agu_req_valid === 1'b1 && agu_req.op === AGU_LD, "the last load goes");
+    tick();
+    chk(agu_req_valid === 1'b1 && agu_req.op === AGU_SD, "no ready load left: the store goes");
+    tick();
+    chk(agu_req_valid === 1'b0, "all issued");
 
     $display("PASS rs_mem_tb (%0d checks)", checks);
     $finish;
