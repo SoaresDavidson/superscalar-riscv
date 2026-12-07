@@ -135,7 +135,10 @@ module completion_tb;
 
   // Random stimulus
   function automatic exc_cause_t rand_cause();
-    case ($urandom_range(3))
+    // Drawn once: a $urandom in the case expression may be evaluated per item.
+    int unsigned k;
+    k = $urandom_range(3);
+    case (k)
       0: return CAUSE_NONE;
       1: return CAUSE_ILLEGAL_INST;
       2: return CAUSE_LOAD_MISALIGNED;

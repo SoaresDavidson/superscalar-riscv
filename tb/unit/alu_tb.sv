@@ -213,9 +213,9 @@ module alu_tb;
       12:      return ALU_ADDW;
       13:      return ALU_SUBW;
       14:      return ALU_SLLW;
+      15:      return ALU_SRLW;
       16:      return ALU_SRAW;
       default: return ALU_PC4;
-      default: return ALU_SRAW;
     endcase
   endfunction
 

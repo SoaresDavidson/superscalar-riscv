@@ -9,7 +9,11 @@ module PRFRename_tb;
     localparam int ROB_N = 8;
 
     logic clk = 0;
-    always #5 clk = ~clk;
+    // Between two step() calls the tasks below advance time in #1 steps (a
+    // dozen or more, with several peeks). The clock period must exceed that,
+    // or an edge lands among them: an input driven at the same instant as the
+    // edge is a race, and each simulator resolves it its own way.
+    always #50 clk = ~clk;
 
     // Portas do DUT
     logic reset = 1, flush = 0;
@@ -171,6 +175,7 @@ module PRFRename_tb;
         check(old_tag == TAG_W'(6), "x6 mapping unchanged after refused dispatch");
         // RS recusa: mesma regra, a tag continua livre.
         rs_block = 1;
+        #1;  // rs_ready follows rs_block through an assign: let it settle before step() reads it
         step();
         rs_block = 0;
         present(1, 6, 5, 0);
