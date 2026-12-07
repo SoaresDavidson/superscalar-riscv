@@ -175,7 +175,7 @@ module load_buffer
     // reserved first; ent_age (written later, at execution) is not needed to
     // pick it. ent_older holds, for every pair i < j, "entry i is older than
     // entry j" (entry j is older than entry i when it is 0): N*(N-1)/2 bits,
-    // flattened as ent_older[i*N+j]. A reservation writes every bit of its
+    // kept at ent_older[i][j]. A reservation writes every bit of its
     // entry: older than nothing already in the buffer, and among the entries
     // reserved in the same cycle, the lower slot is older. Commit and flush
     // leave the bits alone: a free entry's bits are stale, never read by the
@@ -184,7 +184,7 @@ module load_buffer
     // ---------------------------------------------------------------------------
     localparam int SLOT_W = $clog2(W) + 1;
 
-    logic ent_older[N*N];  // only [i*N+j] with i < j is used
+    logic ent_older[N][N];  // only [i][j] with i < j is used
 
     logic [LB_PTR_W-2:0] slot_ent[W];  // entry each bundle slot would reserve
     for (genvar s = 0; s < W; s++) begin : g_slot
@@ -209,15 +209,15 @@ module load_buffer
     always_ff @(posedge clk) begin
         if (reset) begin
             for (int i = 0; i < N; i++)
-            for (int j = 0; j < N; j++) if (i < j) ent_older[i*N+j] <= 1'b0;
+            for (int j = 0; j < N; j++) if (i < j) ent_older[i][j] <= 1'b0;
         end else begin
             for (int i = 0; i < N; i++)
             for (int j = 0; j < N; j++)
             if (i >= j) begin
-                // unused: the pair is kept once, at [min*N+max]
+                // unused: the pair is kept once, at [min][max]
             end else if (ent_res_now[j] && (!ent_res_now[i] || ent_res_slot[i] < ent_res_slot[j]))
-                ent_older[i*N+j] <= 1'b1;  // j is the younger one
-            else if (ent_res_now[i]) ent_older[i*N+j] <= 1'b0;  // i is the younger one
+                ent_older[i][j] <= 1'b1;  // j is the younger one
+            else if (ent_res_now[i]) ent_older[i][j] <= 1'b0;  // i is the younger one
         end
     end
 
@@ -226,7 +226,7 @@ module load_buffer
         for (int i = 0; i < N; i++) begin
             reissue_win[i] = ent_reissue[i];
             for (int j = 0; j < N; j++)
-            if (j != i && ent_reissue[j] && !((i < j) ? ent_older[i*N+j] : !ent_older[j*N+i]))
+            if (j != i && ent_reissue[j] && !((i < j) ? ent_older[i][j] : !ent_older[j][i]))
                 reissue_win[i] = 1'b0;
         end
     end
