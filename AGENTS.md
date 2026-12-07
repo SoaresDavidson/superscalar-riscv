@@ -68,12 +68,13 @@ When code and wiki disagree, report it instead of silently picking one.
 
 ## Commands
 
-- `make test` — every unit and integration testbench; `make test-unit` /
+- `make test` — every unit and integration testbench, simulated with
+  Verilator (requires `verilator` and `g++`); `make test-unit` /
   `make test-integration` / `make test-isa` — one suite; `make test T=decode`
   — one test.
 - `make lint` — Verilator lint over all RTL (requires `verilator`).
 - `make test-sram` — `data_mem_tb` over `data_mem_sram` and the sky130 SRAM
-  macro model (an OpenRAM copy in `rtl/memory/sky130/`, patched for Icarus).
+  macro model (an OpenRAM copy in `rtl/memory/sky130/`, patched for Icarus earlier).
   `rtl/*/sky130/` folders are outside the RTL list of `make test` and
   `make lint`.
 - A test with several parameter sets lists them in `PARAMS_<name>` in the
@@ -94,65 +95,52 @@ When code and wiki disagree, report it instead of silently picking one.
 
 ## RTL conventions
 
-- SystemVerilog, `-g2012` subset that Icarus accepts. `always_ff` for state,
+- SystemVerilog that Verilator and slang (LibreLane) accept. `always_ff` for state,
   `always_comb` for logic, `logic` everywhere; no latches.
 - Synchronous active-high `reset`; `flush` cancels speculative state.
 - Handshakes are `valid`/`ready`; a transfer happens when both are high.
 - `x0` never allocates a tag and always reads 0.
 - Identifiers and code comments in English; docs and wiki in Portuguese.
 
-### Icarus 13.0 limits (measured, not guessed)
+### Simulation: Verilator (measured, not guessed)
 
-These shape how per-slot logic is written. Measured on Icarus 13.0 with
-minimal probes; some hard errors are gone since 12.0, others are new. Several
-cases compile and silently misbehave, which is worse than an error.
+`make test` builds each testbench with Verilator (`--binary --timing`), the
+same tool `make lint` and LibreLane already use. CI and the `Dockerfile` run
+the official image `verilator/verilator:v5.054`; use that version locally
+too. The Ubuntu 26.04 package (5.032) is NOT enough: it loses a flag set
+inside the `always @(negedge clk)` monitor of core_tb and backend_tb (adding
+a `$display` in the same `if` makes it work again), so their coverage checks
+fail while the core itself runs the same cycles.
 
-- **No variable index followed by a second select.** `a[i][0]` with `int i`
-  inside `always_*` aborts the elaborator (`Array index expressions must be
-  constant here`). Index per-slot vectors with a `genvar` in a `generate`
-  loop, never with a loop variable.
-- **No `'{field: value}` assignment patterns.** Syntax error. Assign struct
-  fields one by one.
-- **Enum from `?:` needs an explicit cast.** `u.op = alt ? ALU_SRA : ALU_SRL;`
-  is a hard error (`This assignment requires an explicit cast`): the
-  conditional operator yields a plain integral value, not the enum type. Write
-  `u.op = exec_op_t'(alt ? ALU_SRA : ALU_SRL);`. Icarus 12.0 accepted it, so
-  older code may still carry the bare form.
-- **No `break` inside `always_*`.** It works in an `initial` block, but inside
-  `always_comb` elaboration prints `internal error: NetProc::nex_input not
-  implemented` and the sensitivity list is not computed. Never use it. For
-  "closest previous writer", loop upward with no break and let the last write
-  win.
-- **No constant select read inside an `always_*` block.** A genvar index
-  (`a[g]` in a `generate` loop), a part-select (`inst[31:20]`) or a struct
-  field read back mid-block (`!u.illegal`) all produce
-  `sorry: constant selects in always_* processes are not fully supported
-  (the process will be sensitive to all bits in ...)`, and the sensitivity
-  list widens to the whole vector. The behavior stays correct, but hoist every
-  such read into a continuous `assign` anyway: a `sorry:` left in the build is
-  noise that hides the next one. A **variable** select inside `always_*` is
-  fine. Inside a `generate` block, prefer continuous `assign` over
-  `always_comb` for per-slot logic for the same reason.
-- **Never read a slot as `arr[i].field`. Copy the element to a scalar
-  temporary first:** `s = arr[i]; ... s.field`. With `WIDTH = 1` -- a packed
-  array of ONE struct -- `arr[0].field` reads `x` while the storage itself is
-  correct, so the bug appears only in the narrowest parameter set and looks
-  like a decode bug. Writing works the same way: build the struct in a scalar
-  temporary and assign the element once (`arr[i] = s`), never field by field.
-  Unpacked per-slot arrays dodge the whole family of index limits and are
-  preferred for internal signals.
-- **No `inside` operator.** `sorry: "inside" expressions not supported yet`,
-  and `iverilog` then exits non-zero leaving the PREVIOUS `.vvp` in place: run
-  a stale binary and the same failure repeats while the source already says
-  otherwise. Always check the exit status, never just grep the output.
+- **Two states, no `x`.** A register without reset starts at 0. A testbench
+  cannot use `x` as "don't care" (decode_tb marks the fields it checks in a
+  `care` mask instead) nor expect `x` with `===`. A missing reset that Icarus
+  showed as `x` passes silently here: write the reset.
+- **Drive inputs away from the clock edge.** An input that changes in the
+  same time step as `posedge clk` is a race, and Verilator and Icarus resolve
+  it differently. Change inputs after `#1` past the edge or on `negedge`, and
+  let a continuous `assign` settle (`#1`) before a task reads its output: a
+  task that sets `x = 1` and reads `assign y = !x` in the same step sees the
+  old `y`. Keep the clock period longer than the `#1` steps a testbench takes
+  between two edges.
+- **Warnings stop the build.** Tests build with `-Wno-WIDTH` only (width
+  slips in testbench code; `make lint` checks the RTL with `-Wall`). A
+  branch that never runs still elaborates: an out-of-range select there
+  reports `SELRANGE` (decode_tb at `WIDTH = 1`); turn it off in that file
+  with `/* verilator lint_off SELRANGE */`, not in the Makefile.
+- **A case statement has one `default`.** Icarus took the first of two;
+  Verilator rejects the file.
+- Each parameter set builds in its own folder under `build/`; Verilator skips
+  the C++ rebuild when its inputs did not change.
 
-Fixed since 12.0, now allowed: `return` in a task (static or automatic), and
-`always_comb` with a genvar-indexed target (`b[g] = c` no longer reports
-`has no sensitivities`). Code written for 12.0 that avoids them still works.
+Older RTL still carries workarounds for Icarus 12/13 limits that Verilator
+does not have: struct fields copied to wires through `assign` before an
+`always_*` reads them, `s = arr[i]; s.field` instead of `arr[i].field`, no
+`break`, no `inside`, explicit casts on enums from `?:`. New code does not
+need them; there is no need to remove them either.
 
-Width casts, not bit-selects: `PB'(k)` — `k[PB-1:0]` trips the same index
-limit, and implicit truncation (`p = k`) fails `make lint` with Verilator
-`WIDTHTRUNC`.
+Width casts, not bit-selects: `PB'(k)`. Implicit truncation (`p = k`) fails
+`make lint` with Verilator `WIDTHTRUNC`.
 
 ## Toolchain note
 

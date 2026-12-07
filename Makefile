@@ -2,8 +2,8 @@
 # compiles against every file in rtl/. A testbench signals success by printing
 # "PASS" and failure through $fatal. Test names must be unique across suites.
 
-# Packages come first: iverilog resolves `import` in command-line order, so a
-# consumer compiled before its package is a syntax error. Both lists are
+# Packages come first: Verilator resolves `import` in command-line order, so a
+# consumer compiled before its package is an error. Both lists are
 # sorted, because the order `find` returns is not stable. execute_pkg goes
 # before every other package, because the others import it (dispatch_pkg would
 # otherwise sort ahead of it).
@@ -75,23 +75,36 @@ test-unit: $(UNIT_TESTS)
 test-integration: $(INTEGRATION_TESTS)
 test-isa: $(ISA_TESTS)
 
+# Simulation: Verilator builds each testbench into a binary. --timing runs
+# the testbenches' delays and event controls. Verilator simulates two states:
+# a register without reset starts at 0, never x, so a check written as
+# `!== 1'b1` does not catch an x. -Wno-WIDTH: width warnings in testbench
+# code do not stop the build (`make lint` checks the RTL with -Wall); every
+# other warning does. Each parameter set builds in its own folder under
+# build/, so a rerun recompiles only what changed. The build log shows only
+# when the build fails.
+VSIM := verilator --binary --timing -j 0 -Wno-WIDTH -Irtl
+
 $(TESTS): %: %_tb.sv $(RTL) | $(BUILD)
 	@set -e; for p in $(or $(PARAMS_$@),none); do \
-	  flag=$$( [ $$p = none ] || echo "$$p" | tr ',' '\n' | sed 's/^/-P$@_tb./' | tr '\n' ' ' ); \
-	  iverilog -g2012 -Wall -I rtl -s $@_tb $$flag -o $(BUILD)/$@.vvp $(RTL) $<; \
-	  out=$$(vvp -n $(BUILD)/$@.vvp 2>&1) || true; echo "$$out"; \
+	  flag=$$( [ $$p = none ] || echo "$$p" | tr ',' '\n' | sed 's/^/-G/' | tr '\n' ' ' ); \
+	  dir=$(BUILD)/$@_$$(echo $$p | tr ',=' '__'); \
+	  $(VSIM) --top-module $@_tb $$flag --Mdir $$dir -o sim $(RTL) $< > $$dir.log 2>&1 \
+	    || { cat $$dir.log; echo "$@ ($$p) BUILD FAIL"; exit 1; }; \
+	  out=$$($$dir/sim 2>&1) || true; echo "$$out"; \
 	  echo "$$out" | grep -q PASS || { echo "$@ ($$p) FAIL"; exit 1; }; \
 	done
 
 # data_mem_tb over data_mem_sram and the OpenRAM model of the sky130 SRAM
-# macro, copied into rtl/memory/sky130/ (with one fix for Icarus, see its
+# macro, copied into rtl/memory/sky130/ (patched for Icarus earlier, see its
 # header). Kept out of `make test`: the model's #delays need the testbench to
 # sample away from the clock edge, which only data_mem_tb does.
 SRAM_SIM := rtl/memory/sky130/data_mem_sram.sv rtl/memory/sky130/sky130_sram_2kbyte_1rw1r_32x512_8.v
 test-sram: tb/unit/data_mem_tb.sv $(RTL) $(SRAM_SIM) | $(BUILD)
-	iverilog -g2012 -Wall -I rtl -s data_mem_tb -DDATA_MEM_SRAM -o $(BUILD)/data_mem_sram.vvp \
-	  $(RTL) $(SRAM_SIM) $<
-	@out=$$(vvp -n $(BUILD)/data_mem_sram.vvp 2>&1) || true; echo "$$out"; \
+	@$(VSIM) --top-module data_mem_tb -DDATA_MEM_SRAM --Mdir $(BUILD)/data_mem_sram -o sim \
+	  $(RTL) $(SRAM_SIM) $< > $(BUILD)/data_mem_sram.log 2>&1 \
+	  || { cat $(BUILD)/data_mem_sram.log; echo "test-sram BUILD FAIL"; exit 1; }
+	@out=$$($(BUILD)/data_mem_sram/sim 2>&1) || true; echo "$$out"; \
 	  echo "$$out" | grep -q PASS || { echo "test-sram FAIL"; exit 1; }
 
 # Every pipeline block is its own top module until a core top exists, so
