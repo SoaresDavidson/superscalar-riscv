@@ -247,6 +247,13 @@ package execute_pkg;
         CAUSE_STORE_MISALIGNED = 4'd6
     } exc_cause_t;
 
+    // mcause 0 is "instruction address misaligned" (Branch Unit). It shares the
+    // encoding with CAUSE_NONE, which an enum cannot repeat; `exception` tells
+    // the two apart.
+    /* verilator lint_off UNUSEDPARAM */
+    localparam exc_cause_t CAUSE_INST_MISALIGNED = CAUSE_NONE;
+    /* verilator lint_on UNUSEDPARAM */
+
     // ---------------------------------------------------------------------
     // Request: Issue -> FU (payload; req_valid/req_ready travel as ports)
     // ---------------------------------------------------------------------
