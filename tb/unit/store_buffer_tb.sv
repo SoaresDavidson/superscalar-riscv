@@ -22,6 +22,7 @@
 //   S6  flush: completed entries stay
 module store_buffer_tb;
   import execute_pkg::*;
+  import memory_pkg::*;
 
   localparam int W        = 3;
   localparam int SB_CNT_W = $clog2(SB_ENTRIES + 1);
@@ -59,6 +60,22 @@ module store_buffer_tb;
   sb_ptr_t             fw_idx;
 
   logic                sb_empty;
+
+  // Struct ports of the DUT, packed from and unpacked to the flat signals the
+  // cases drive and check.
+  fw_req_t             fw_req;
+  fw_resp_t            fw_resp;
+  dmem_wr_t            wr;
+  assign fw_req.addr  = fw_addr;
+  assign fw_req.op    = fw_op;
+  assign fw_req.color = fw_color;
+  assign fw_match     = fw_resp.match;
+  assign fw_full      = fw_resp.full;
+  assign fw_data      = fw_resp.data;
+  assign fw_idx       = fw_resp.idx;
+  assign wr_addr      = wr.addr;
+  assign wr_data      = wr.data;
+  assign wr_strb      = wr.strb;
 
   initial forever #5 clk = ~clk;
 

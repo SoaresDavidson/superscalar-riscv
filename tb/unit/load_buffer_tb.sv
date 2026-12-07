@@ -24,6 +24,7 @@
 //   L7  reissue: oldest first
 module load_buffer_tb;
   import execute_pkg::*;
+  import memory_pkg::*;
 
   localparam int W        = 3;
   localparam int LB_CNT_W = $clog2(LB_ENTRIES + 1);
@@ -67,6 +68,31 @@ module load_buffer_tb;
   age_t                viol_age;
 
   logic [W-1:0]        ld_commit;
+
+  // Struct ports of the DUT, packed from and unpacked to the flat signals the
+  // cases drive and check.
+  ld_ex_t              ex;
+  ld_info_t            reissue;
+  st_chk_t             sx;
+  assign ex.ld.idx         = ex_idx;
+  assign ex.ld.addr        = ex_addr;
+  assign ex.ld.op          = ex_op;
+  assign ex.ld.color       = ex_color;
+  assign ex.ld.dst_tag     = ex_dst_tag;
+  assign ex.ld.age         = ex_age;
+  assign ex.fw.match       = ex_fw_match;
+  assign ex.fw.full        = ex_fw_full;
+  assign ex.fw.data        = '0;   // the load buffer does not read it
+  assign ex.fw.idx         = ex_fw_idx;
+  assign reissue_idx       = reissue.idx;
+  assign reissue_addr      = reissue.addr;
+  assign reissue_op        = reissue.op;
+  assign reissue_color     = reissue.color;
+  assign reissue_dst_tag   = reissue.dst_tag;
+  assign reissue_age       = reissue.age;
+  assign sx.addr           = sx_addr;
+  assign sx.op             = sx_op;
+  assign sx.age            = sx_age;
 
   initial forever #5 clk = ~clk;
 

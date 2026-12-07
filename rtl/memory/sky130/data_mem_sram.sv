@@ -34,10 +34,16 @@ module data_mem_sram
 
     input  logic       wr_valid,
     output logic       wr_ready,
-    input  xlen_t      wr_addr,
-    input  xlen_t      wr_data,
-    input  logic [7:0] wr_strb
+    input  dmem_wr_t   wr
 );
+
+  // Fields of the write, read once (Icarus: no struct field read inside an
+  // always_* block).
+  xlen_t      wr_addr, wr_data;
+  logic [7:0] wr_strb;
+  assign wr_addr = wr.addr;
+  assign wr_data = wr.data;
+  assign wr_strb = wr.strb;
 
   logic [8:0] rd_i, wr_i;
   assign rd_i = 9'(dw_of(rd_addr));

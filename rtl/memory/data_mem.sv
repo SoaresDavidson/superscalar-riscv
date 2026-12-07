@@ -40,9 +40,7 @@ module data_mem
     // Write port (the store buffer)
     input  logic       wr_valid,
     output logic       wr_ready,
-    input  xlen_t      wr_addr,         // aligned to 8 bytes
-    input  xlen_t      wr_data,         // bytes already in place
-    input  logic [7:0] wr_strb
+    input  dmem_wr_t   wr
 );
 
   xlen_t mem [DEPTH];
@@ -53,6 +51,14 @@ module data_mem
   end
 
   // Only the index bits that fit the depth are used: addresses wrap.
+  // Fields of the write, read once (Icarus: no struct field read inside an
+  // always_* block).
+  xlen_t      wr_addr, wr_data;
+  logic [7:0] wr_strb;
+  assign wr_addr = wr.addr;
+  assign wr_data = wr.data;
+  assign wr_strb = wr.strb;
+
   logic [IDX_W-1:0] rd_i, wr_i;
   assign rd_i = IDX_W'(dw_of(rd_addr));
   assign wr_i = IDX_W'(dw_of(wr_addr));

@@ -1,6 +1,8 @@
-// Helpers shared by the Memory blocks (store_buffer, load_buffer, load_pipe). Types and
-// sizes (sb_ptr_t, lb_ptr_t, SB_ENTRIES, LB_ENTRIES, sb_ptr_add, lb_ptr_add)
-// live in execute_pkg; this package holds only the functions both buffers use.
+// Types and helpers shared by the Memory blocks (store_buffer, load_buffer,
+// load_pipe, data_mem). The base types and sizes (sb_ptr_t, lb_ptr_t,
+// SB_ENTRIES, LB_ENTRIES, sb_ptr_add, lb_ptr_add) live in execute_pkg; this
+// package holds the payloads that travel between the Memory blocks and the
+// functions the buffers use.
 //
 // Pointers are an index counted modulo *_ENTRIES plus a wrap bit. SystemVerilog
 // has no function generic over a type, so each pointer type has its own
@@ -12,6 +14,58 @@
 /* verilator lint_off UNUSEDSIGNAL */
 package memory_pkg;
   import execute_pkg::*;
+
+  // ---------------------------------------------------------------------
+  // Payloads between the blocks. valid/ready travel as separate ports.
+  // Read a field into a continuous assign, never inside an always_* block
+  // (Icarus: "sorry: constant selects").
+  // ---------------------------------------------------------------------
+  // A load: the load buffer's reissue (load_buffer -> load_pipe) and the
+  // load part of an execution (ld_ex_t).
+  typedef struct packed {
+    lsq_idx_t idx;
+    xlen_t    addr;
+    exec_op_t op;
+    sb_ptr_t  color;
+    tag_t     dst_tag;
+    age_t     age;
+  } ld_info_t;
+
+  // Forwarding search, load_pipe -> store_buffer.
+  typedef struct packed {
+    xlen_t    addr;
+    exec_op_t op;
+    sb_ptr_t  color;
+  } fw_req_t;
+
+  // Its answer, store_buffer -> load_pipe (combinational).
+  typedef struct packed {
+    logic    match;   // an older store of the same color touches the bytes
+    logic    full;    // and it covers every byte of the load
+    xlen_t   data;    // doubleword with the bytes in place
+    sb_ptr_t idx;     // the youngest such store
+  } fw_resp_t;
+
+  // A load accepted by the load_pipe, with the search answer for it
+  // (load_pipe -> load_buffer). The load buffer does not read fw.data.
+  typedef struct packed {
+    ld_info_t ld;
+    fw_resp_t fw;
+  } ld_ex_t;
+
+  // A store that left the AGU, for the violation check (core -> load_buffer).
+  typedef struct packed {
+    xlen_t    addr;
+    exec_op_t op;
+    age_t     age;
+  } st_chk_t;
+
+  // Data memory write, store_buffer -> data_mem.
+  typedef struct packed {
+    xlen_t      addr;   // aligned to 8 bytes
+    xlen_t      data;   // bytes already in place
+    logic [7:0] strb;
+  } dmem_wr_t;
 
   // ---------------------------------------------------------------------
   // Accesses

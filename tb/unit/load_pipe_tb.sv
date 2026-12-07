@@ -84,18 +84,45 @@ module load_pipe_tb;
 
   // data_mem write port: idle
   logic       wr_valid = 1'b0, wr_ready;
-  xlen_t      wr_addr = '0, wr_data = '0;
-  logic [7:0] wr_strb = '0;
+  dmem_wr_t   wr = '0;
+
+  // Struct ports of the DUT, packed from and unpacked to the flat signals the
+  // cases drive and check.
+  ld_info_t  reissue;
+  fw_req_t   fw_req;
+  fw_resp_t  fw_resp;
+  ld_ex_t    ex;
+  assign reissue.idx     = reissue_idx;
+  assign reissue.addr    = reissue_addr;
+  assign reissue.op      = reissue_op;
+  assign reissue.color   = reissue_color;
+  assign reissue.dst_tag = reissue_dst_tag;
+  assign reissue.age     = reissue_age;
+  assign fw_addr         = fw_req.addr;
+  assign fw_op           = fw_req.op;
+  assign fw_color        = fw_req.color;
+  assign fw_resp.match   = fw_match;
+  assign fw_resp.full    = fw_full;
+  assign fw_resp.data    = fw_data;
+  assign fw_resp.idx     = fw_idx;
+  assign ex_idx          = ex.ld.idx;
+  assign ex_addr         = ex.ld.addr;
+  assign ex_op           = ex.ld.op;
+  assign ex_color        = ex.ld.color;
+  assign ex_dst_tag      = ex.ld.dst_tag;
+  assign ex_age          = ex.ld.age;
+  assign ex_fw_match     = ex.fw.match;
+  assign ex_fw_full      = ex.fw.full;
+  assign ex_fw_idx       = ex.fw.idx;
 
   initial forever #5 clk = ~clk;
 
   load_pipe dut (
       .clk, .reset, .flush,
       .agu_valid, .agu_ready, .agu_resp, .agu_op, .agu_lsq_idx, .agu_color,
-      .reissue_valid, .reissue_ready, .reissue_idx, .reissue_addr, .reissue_op, .reissue_color, .reissue_dst_tag, .reissue_age,
-      .fw_addr, .fw_op, .fw_color, .fw_match, .fw_full, .fw_data, .fw_idx,
-      .ex_valid, .ex_idx, .ex_addr, .ex_op, .ex_color, .ex_dst_tag, .ex_age,
-      .ex_fw_match, .ex_fw_full, .ex_fw_idx,
+      .reissue_valid, .reissue_ready, .reissue,
+      .fw_req, .fw_resp,
+      .ex_valid, .ex,
       .rd_valid, .rd_ready, .rd_addr, .rd_resp_valid, .rd_resp_data,
       .lsu_resp_valid, .lsu_resp_ready, .lsu_resp
   );
@@ -103,7 +130,7 @@ module load_pipe_tb;
   data_mem #(.LAT(LAT), .STALL_PCT(STALL_PCT)) u_mem (
       .clk, .reset,
       .rd_valid, .rd_ready, .rd_addr, .rd_resp_valid, .rd_resp_data,
-      .wr_valid, .wr_ready, .wr_addr, .wr_data, .wr_strb
+      .wr_valid, .wr_ready, .wr
   );
 
   // ---------------------------------------------------------------------------

@@ -39,6 +39,7 @@
 module core
   import execute_pkg::*;
   import dispatch_pkg::*;
+  import memory_pkg::*;
 #(
     parameter int    W        = 3,      // retire_team requires 3
     parameter xlen_t RESET_PC = '0,
@@ -60,9 +61,7 @@ module core
     input  xlen_t                   dmem_rd_resp_data,
     output logic                    dmem_wr_valid,
     input  logic                    dmem_wr_ready,
-    output xlen_t                   dmem_wr_addr,      // aligned to 8 bytes
-    output xlen_t                   dmem_wr_data,      // bytes already in place
-    output logic [7:0]              dmem_wr_strb,
+    output dmem_wr_t                dmem_wr,           // address, data, strobes
 
     // Commit stream (observation)
     output logic [W-1:0]            commit_valid,
@@ -200,28 +199,16 @@ module core
   // store buffer <-> load buffer, load pipe
   logic                        sb_ret_valid;
   sb_ptr_t                     sb_ret_idx;
-  xlen_t                       fw_addr, fw_data;
-  exec_op_t                    fw_op;
-  sb_ptr_t                     fw_color, fw_idx;
-  logic                        fw_match, fw_full;
+  fw_req_t                     fw_req;
+  fw_resp_t                    fw_resp;
 
   // load pipe -> load buffer
-  logic                        ex_valid, ex_fw_match, ex_fw_full;
-  lsq_idx_t                    ex_idx;
-  xlen_t                       ex_addr;
-  exec_op_t                    ex_op;
-  sb_ptr_t                     ex_color, ex_fw_idx;
-  tag_t                        ex_dst_tag;
-  age_t                        ex_age;
+  logic                        ex_valid;
+  ld_ex_t                      ex;
 
   // load buffer -> load pipe (reissue)
   logic                        reissue_valid, reissue_ready;
-  lsq_idx_t                    reissue_idx;
-  xlen_t                       reissue_addr;
-  exec_op_t                    reissue_op;
-  sb_ptr_t                     reissue_color;
-  tag_t                        reissue_dst_tag;
-  age_t                        reissue_age;
+  ld_info_t                    reissue;
 
   // load buffer -> ROB (memory order violation)
   logic                        viol_valid;
@@ -432,6 +419,11 @@ module core
   assign st_go   = agu_resp_valid && agu_ready && !agu_is_load && !flush;
   assign sx_go   = st_go && !agu_exc;
 
+  st_chk_t sx;
+  assign sx.addr = agu_addr;
+  assign sx.op   = agu_op;
+  assign sx.age  = agu_age;
+
   store_buffer #(.W(W)) u_store_buffer (
       .clk, .reset, .flush,
       .sb_alloc, .sb_free, .sb_tail,
@@ -443,13 +435,10 @@ module core
       .st_commit, .lsu_ready,
       .wr_valid  (dmem_wr_valid),
       .wr_ready  (dmem_wr_ready),
-      .wr_addr   (dmem_wr_addr),
-      .wr_data   (dmem_wr_data),
-      .wr_strb   (dmem_wr_strb),
+      .wr        (dmem_wr),
       .ret_valid (sb_ret_valid),
       .ret_idx   (sb_ret_idx),
-      .fw_addr, .fw_op, .fw_color,
-      .fw_match, .fw_full, .fw_data, .fw_idx,
+      .fw_req, .fw_resp,
       .sb_empty  ()     // fence: decision 9, open
   );
 
@@ -458,12 +447,9 @@ module core
       .agu_valid   (agu_resp_valid && agu_is_load),
       .agu_ready   (lp_agu_ready),
       .agu_resp, .agu_op, .agu_lsq_idx, .agu_color,
-      .reissue_valid, .reissue_ready, .reissue_idx, .reissue_addr,
-      .reissue_op, .reissue_color, .reissue_dst_tag, .reissue_age,
-      .fw_addr, .fw_op, .fw_color,
-      .fw_match, .fw_full, .fw_data, .fw_idx,
-      .ex_valid, .ex_idx, .ex_addr, .ex_op, .ex_color, .ex_dst_tag, .ex_age,
-      .ex_fw_match, .ex_fw_full, .ex_fw_idx,
+      .reissue_valid, .reissue_ready, .reissue,
+      .fw_req, .fw_resp,
+      .ex_valid, .ex,
       .rd_valid      (dmem_rd_valid),
       .rd_ready      (dmem_rd_ready),
       .rd_addr       (dmem_rd_addr),
@@ -475,17 +461,13 @@ module core
   load_buffer #(.W(W)) u_load_buffer (
       .clk, .reset, .flush,
       .lb_alloc, .lb_free, .lb_tail,
-      .ex_valid, .ex_idx, .ex_addr, .ex_op, .ex_color, .ex_dst_tag, .ex_age,
-      .ex_fw_match, .ex_fw_full, .ex_fw_idx,
+      .ex_valid, .ex,
       .ex_done   (),    // load_pipe takes the same decision from the search
       .ret_valid (sb_ret_valid),
       .ret_idx   (sb_ret_idx),
-      .reissue_valid, .reissue_ready, .reissue_idx, .reissue_addr,
-      .reissue_op, .reissue_color, .reissue_dst_tag, .reissue_age,
+      .reissue_valid, .reissue_ready, .reissue,
       .sx_valid  (sx_go),
-      .sx_addr   (agu_addr),
-      .sx_op     (agu_op),
-      .sx_age    (agu_age),
+      .sx,
       .viol_valid,
       .viol_age,
       .ld_commit

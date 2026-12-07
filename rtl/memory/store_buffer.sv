@@ -49,22 +49,15 @@ module store_buffer
     // Data memory: write port
     output logic                wr_valid,
     input  logic                wr_ready,
-    output xlen_t               wr_addr,   // aligned to 8 bytes
-    output xlen_t               wr_data,   // bytes already in place
-    output logic [7:0]          wr_strb,
+    output dmem_wr_t            wr,
 
     // A store left the buffer (for the load buffer)
     output logic                ret_valid,
     output sb_ptr_t             ret_idx,
 
     // Forwarding search (from the load side)
-    input  xlen_t               fw_addr,
-    input  exec_op_t            fw_op,
-    input  sb_ptr_t             fw_color,
-    output logic                fw_match,
-    output logic                fw_full,
-    output xlen_t               fw_data,
-    output sb_ptr_t             fw_idx,
+    input  fw_req_t             fw_req,
+    output fw_resp_t            fw_resp,
 
     output logic                sb_empty
 );
@@ -136,9 +129,9 @@ module store_buffer
   end
 
   assign wr_valid  = (commit_ptr != head);
-  assign wr_addr   = {ent_dw[hd], 3'b000};   // back to a byte address: start of the word
-  assign wr_data   = ent_lane[hd];
-  assign wr_strb   = ent_mask[hd];
+  assign wr.addr   = {ent_dw[hd], 3'b000};   // back to a byte address: start of the word
+  assign wr.data   = ent_lane[hd];
+  assign wr.strb   = ent_mask[hd];
   assign ret_valid = wr_valid && wr_ready;
   assign ret_idx   = head;
 
@@ -150,9 +143,9 @@ module store_buffer
   logic [31:0]     color_d;
   logic            color_ok;   // the color points to an entry still in the buffer
 
-  assign ld_mask  = byte_mask(fw_addr, fw_op);
-  assign ld_dw    = dw_of(fw_addr);   // doubleword number of the load, as ent_dw
-  assign color_d  = sb_ptr_dist(fw_color, head);
+  assign ld_mask  = byte_mask(fw_req.addr, fw_req.op);
+  assign ld_dw    = dw_of(fw_req.addr);   // doubleword number of the load, as ent_dw
+  assign color_d  = sb_ptr_dist(fw_req.color, head);
   assign color_ok = color_d < used_entries;
 
   logic                found;
@@ -172,10 +165,10 @@ module store_buffer
       end
   end
 
-  assign fw_match = found;
-  assign fw_full  = found && ((ld_mask & ~ent_mask[best]) == '0);
-  assign fw_data  = ent_lane[best];
-  assign fw_idx   = sb_ptr_add(head, best_d);
+  assign fw_resp.match = found;
+  assign fw_resp.full  = found && ((ld_mask & ~ent_mask[best]) == '0);
+  assign fw_resp.data  = ent_lane[best];
+  assign fw_resp.idx   = sb_ptr_add(head, best_d);
 
   // ---------------------------------------------------------------------------
   // Update

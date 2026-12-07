@@ -32,15 +32,7 @@ module load_buffer
     // Load execution (from the AGU or a reissue), with the store
     // buffer search answer for it
     input  logic     ex_valid,
-    input  lsq_idx_t ex_idx,
-    input  xlen_t    ex_addr,
-    input  exec_op_t ex_op,
-    input  sb_ptr_t  ex_color,
-    input  tag_t     ex_dst_tag,
-    input  age_t     ex_age,
-    input  logic     ex_fw_match,
-    input  logic     ex_fw_full,
-    input  sb_ptr_t  ex_fw_idx,
+    input  ld_ex_t   ex,
     output logic     ex_done,      // the load finishes this cycle
 
     // A store left the store buffer
@@ -50,24 +42,48 @@ module load_buffer
     // Reissue: the oldest load ready to execute again
     output logic     reissue_valid,
     input  logic     reissue_ready,
-    output lsq_idx_t reissue_idx,
-    output xlen_t    reissue_addr,
-    output exec_op_t reissue_op,
-    output sb_ptr_t  reissue_color,
-    output tag_t     reissue_dst_tag,
-    output age_t     reissue_age,
+    output ld_info_t reissue,
 
     // Store execution (from the AGU) and the violation it may cause
     input  logic     sx_valid,
-    input  xlen_t    sx_addr,
-    input  exec_op_t sx_op,
-    input  age_t     sx_age,
+    input  st_chk_t  sx,
     output logic     viol_valid,
     output age_t     viol_age,
 
     // ROB
     input logic [W-1:0] ld_commit
 );
+
+    // Fields of the struct inputs, read once (Icarus: no struct field read
+    // inside an always_* block).
+    lsq_idx_t ex_idx;
+    xlen_t    ex_addr;
+    exec_op_t ex_op;
+    sb_ptr_t  ex_color;
+    tag_t     ex_dst_tag;
+    age_t     ex_age;
+    logic     ex_fw_match;
+    logic     ex_fw_full;
+    sb_ptr_t  ex_fw_idx;
+    assign ex_idx      = ex.ld.idx;
+    assign ex_addr     = ex.ld.addr;
+    assign ex_op       = ex.ld.op;
+    assign ex_color    = ex.ld.color;
+    assign ex_dst_tag  = ex.ld.dst_tag;
+    assign ex_age      = ex.ld.age;
+    assign ex_fw_match = ex.fw.match;
+    assign ex_fw_full  = ex.fw.full;
+    assign ex_fw_idx   = ex.fw.idx;
+
+    logic unused_ex;  // the forwarded data goes to the load pipe only
+    assign unused_ex = &{1'b0, ex.fw.data};
+
+    xlen_t    sx_addr;
+    exec_op_t sx_op;
+    age_t     sx_age;
+    assign sx_addr = sx.addr;
+    assign sx_op   = sx.op;
+    assign sx_age  = sx.age;
 
     localparam logic [1:0] S_FREE = 2'd0;
     localparam logic [1:0] S_RES  = 2'd1;  // reserved, or reissued and not executed yet
@@ -260,12 +276,12 @@ module load_buffer
     end
 
     assign reissue_valid   = reissue_found && !flush;
-    assign reissue_idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (int'(reissue_best) < lb_ptr_idx(head)), reissue_best});
-    assign reissue_addr    = rs_addr;
-    assign reissue_op      = exec_op_t'(rs_op);
-    assign reissue_color   = rs_color;
-    assign reissue_dst_tag = rs_dst_tag;
-    assign reissue_age     = rs_age;
+    assign reissue.idx     = lsq_idx_t'({head[LB_PTR_W-1] ^ (int'(reissue_best) < lb_ptr_idx(head)), reissue_best});
+    assign reissue.addr    = rs_addr;
+    assign reissue.op      = exec_op_t'(rs_op);
+    assign reissue.color   = rs_color;
+    assign reissue.dst_tag = rs_dst_tag;
+    assign reissue.age     = rs_age;
 
     // ---------------------------------------------------------------------------
     // Update

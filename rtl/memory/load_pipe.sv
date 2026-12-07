@@ -39,33 +39,15 @@ module load_pipe
     // Reissue (load buffer)
     input  logic     reissue_valid,
     output logic     reissue_ready,
-    input  lsq_idx_t reissue_idx,
-    input  xlen_t    reissue_addr,
-    input  exec_op_t reissue_op,
-    input  sb_ptr_t  reissue_color,
-    input  tag_t     reissue_dst_tag,
-    input  age_t     reissue_age,
+    input  ld_info_t reissue,
 
     // Store buffer search
-    output xlen_t    fw_addr,
-    output exec_op_t fw_op,
-    output sb_ptr_t  fw_color,
-    input  logic     fw_match,
-    input  logic     fw_full,
-    input  xlen_t    fw_data,
-    input  sb_ptr_t  fw_idx,
+    output fw_req_t  fw_req,
+    input  fw_resp_t fw_resp,
 
     // Load buffer: the load accepted this cycle and the search answer for it
     output logic     ex_valid,
-    output lsq_idx_t ex_idx,
-    output xlen_t    ex_addr,
-    output exec_op_t ex_op,
-    output sb_ptr_t  ex_color,
-    output tag_t     ex_dst_tag,
-    output age_t     ex_age,
-    output logic     ex_fw_match,
-    output logic     ex_fw_full,
-    output sb_ptr_t  ex_fw_idx,
+    output ld_ex_t   ex,
 
     // Data memory: read port
     output logic     rd_valid,
@@ -97,6 +79,26 @@ module load_pipe
   logic unused_resp;   // fields of the AGU response the load path does not need
   assign unused_resp = &{1'b0, agu_resp.wr_en, agu_resp.cause};
 
+  // Fields of the reissued load and of the search answer, read once.
+  lsq_idx_t reissue_idx;
+  xlen_t    reissue_addr;
+  exec_op_t reissue_op;
+  sb_ptr_t  reissue_color;
+  tag_t     reissue_dst_tag;
+  age_t     reissue_age;
+  assign reissue_idx     = reissue.idx;
+  assign reissue_addr    = reissue.addr;
+  assign reissue_op      = reissue.op;
+  assign reissue_color   = reissue.color;
+  assign reissue_dst_tag = reissue.dst_tag;
+  assign reissue_age     = reissue.age;
+
+  logic  fw_match, fw_full;
+  xlen_t fw_data;
+  assign fw_match = fw_resp.match;
+  assign fw_full  = fw_resp.full;
+  assign fw_data  = fw_resp.data;
+
   logic agu_cand;       // an AGU load that takes the path (no exception)
   logic pick_reissue;   // the reissued load goes this cycle
   assign agu_cand     = agu_valid && !agu_exc;
@@ -119,9 +121,9 @@ module load_pipe
   assign e1_tag   = pick_reissue ? reissue_dst_tag : agu_tag;
   assign e1_age   = pick_reissue ? reissue_age     : agu_age;
 
-  assign fw_addr  = e1_addr;
-  assign fw_op    = e1_op;
-  assign fw_color = e1_color;
+  assign fw_req.addr  = e1_addr;
+  assign fw_req.op    = e1_op;
+  assign fw_req.color = e1_color;
 
   // ---------------------------------------------------------------------------
   // E2 state
@@ -157,15 +159,13 @@ module load_pipe
   assign reissue_ready  = accept && pick_reissue;
 
   assign ex_valid    = accept;
-  assign ex_idx      = e1_idx;
-  assign ex_addr     = e1_addr;
-  assign ex_op       = e1_op;
-  assign ex_color    = e1_color;
-  assign ex_dst_tag  = e1_tag;
-  assign ex_age      = e1_age;
-  assign ex_fw_match = fw_match;
-  assign ex_fw_full  = fw_full;
-  assign ex_fw_idx   = fw_idx;
+  assign ex.ld.idx     = e1_idx;
+  assign ex.ld.addr    = e1_addr;
+  assign ex.ld.op      = e1_op;
+  assign ex.ld.color   = e1_color;
+  assign ex.ld.dst_tag = e1_tag;
+  assign ex.ld.age     = e1_age;
+  assign ex.fw         = fw_resp;
 
   // ---------------------------------------------------------------------------
   // E2: response. A load to x0 has dst_tag 0, which the completion never

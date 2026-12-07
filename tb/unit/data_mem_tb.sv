@@ -29,6 +29,7 @@
 //   D7  random reads and writes over a few doublewords
 module data_mem_tb;
   import execute_pkg::*;
+  import memory_pkg::*;
 
   parameter int MODE = 0;
 
@@ -45,6 +46,12 @@ module data_mem_tb;
   logic       wr_valid, wr_ready;
   xlen_t      wr_addr, wr_data;
   logic [7:0] wr_strb;
+
+  // The write port of the DUT, packed from the flat signals the cases drive.
+  dmem_wr_t   wr;
+  assign wr.addr = wr_addr;
+  assign wr.data = wr_data;
+  assign wr.strb = wr_strb;
 
   initial forever #5 clk = ~clk;
 
