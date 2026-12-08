@@ -9,9 +9,20 @@
 //     held result survives (it must still be written back).
 //   - W instructions (ADDW/SUBW/SLLW/SRLW/SRAW) operate on the low 32 bits and
 //     sign-extend the result to XLEN; their shift amount is 5 bits.
+//
+// Two integer pipelines (decision 18), one module, told apart by IMM_ONLY:
+//   - IMM_ONLY = 0, the R pipeline: the second operand is src2, or imm when
+//     use_imm says so. Two PRF read ports.
+//   - IMM_ONLY = 1, the I pipeline: the second operand is ALWAYS imm, and
+//     src2 and use_imm are ignored. One PRF read port, so the Issue never
+//     drives src2 on this one. LUI, AUIPC and the JAL link run here, since
+//     they read no register at all (execute_pkg alu_pipe_of).
+// Every op in the table works on both; what changes is where B comes from.
 module alu
   import execute_pkg::*;
-(
+#(
+  parameter bit IMM_ONLY = 1'b0   // 1: I pipeline, B is always imm
+) (
   input  logic     clk,
   input  logic     reset,      // synchronous, active high
   input  logic     flush,      // a branch with age flush_age mispredicted
@@ -48,8 +59,19 @@ module alu
 
   assign op      = req.op;
   assign op_a    = req.src1;
-  assign op_b    = req.use_imm ? req.imm : req.src2;
   assign imm     = req.imm;
+
+  // Second operand. On the I pipeline it is imm and nothing else, so src2 and
+  // use_imm are dead there and have to be tied into an unused term or
+  // `make lint` reports UNUSEDSIGNAL.
+  if (IMM_ONLY) begin : g_imm_only
+    logic unused_r;
+    assign op_b     = req.imm;
+    assign unused_r = &{1'b0, req.src2, req.use_imm};
+  end else begin : g_reg_imm
+    assign op_b = req.use_imm ? req.imm : req.src2;
+  end
+
   assign pc      = req.pc;
   assign shamt   = op_b[SHAMT_W-1:0];
   assign a32     = op_a[31:0];

@@ -1,10 +1,16 @@
 // Core top: every pipeline block that exists, wired together.
 //
-//   fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu
+//   fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu (R)
+//                                                        -> rs_int -> alu (I)
 //                                                        -> rs_int -> branch_unit
 //                                                        -> rs_mem -> agu -> store_buffer, load_pipe
 //                                           -> retire_team (ROB) -> commit -> PRFRename
-//   alu / Branch Unit / agu / load_pipe -> completion -> PRFRename, RS wakeup, ROB
+//   alu R / alu I / Branch Unit / agu / load_pipe -> completion -> PRFRename, RS wakeup, ROB
+//
+// Two integer pipelines (decision 18): the R one reads src1 and src2, the I
+// one reads only src1 and always takes imm as the second operand, so two
+// integer instructions execute in the same cycle. The rs_int picks the
+// pipeline with alu_pipe_of(op, use_imm).
 //
 // Memory (wiki Memory.md, decision 17): store_buffer, load_buffer and
 // load_pipe live here. Dispatch reserves their entries (sb_*/lb_*); the AGU
@@ -65,9 +71,11 @@ module core
     output logic                    rob_empty
 );
 
-  localparam int WB_N   = 3;   // write-back buses: ALU, Branch Unit, load
-  localparam int READ_N = 6;   // PRF read ports: 0-1 ALU, 2-3 Branch Unit, 4-5 AGU
-  localparam int ROB_N  = 4;   // ROB response ports: ALU, Branch Unit, AGU, load
+  localparam int WB_N   = 4;   // write-back buses: ALU R, Branch Unit, load, ALU I
+  // PRF read ports: 0-1 ALU R, 2-3 Branch Unit, 4-5 AGU, 6 ALU I (src1 only)
+  localparam int READ_N = 7;
+  // ROB response ports: ALU R, Branch Unit, AGU, load, ALU I
+  localparam int ROB_N  = 5;
   localparam int FQ_W   = W + W * XLEN + W * 32;   // {slot_valid, pc, inst}
   localparam int SB_CNT_W = $clog2(SB_ENTRIES + 1);
   localparam int LB_CNT_W = $clog2(LB_ENTRIES + 1);
@@ -135,8 +143,10 @@ module core
   logic [READ_N-1:0][XLEN-1:0]  rd_data;
 
   // RS -> FUs
-  logic                        alu_rs_valid, alu_req_ready;
-  fu_req_t                     alu_req;
+  logic                        alu_r_rs_valid, alu_r_req_ready;
+  fu_req_t                     alu_r_req;
+  logic                        alu_i_rs_valid, alu_i_req_ready;
+  fu_req_t                     alu_i_req;
   logic                        br_req_valid, br_req_ready;     
   fu_req_t                     br_req;                         
   logic                        agu_rs_valid, agu_req_ready;
@@ -145,8 +155,10 @@ module core
   sb_ptr_t                     agu_req_color;
 
   // FUs -> completion
-  logic                        alu_resp_valid, alu_resp_ready;
-  fu_resp_t                    alu_resp;
+  logic                        alu_r_resp_valid, alu_r_resp_ready;
+  fu_resp_t                    alu_r_resp;
+  logic                        alu_i_resp_valid, alu_i_resp_ready;
+  fu_resp_t                    alu_i_resp;
   logic                        br_resp_valid, br_resp_ready;   
   fu_resp_t                    br_resp;                        
   redirect_t                   br_redirect;  
@@ -312,12 +324,18 @@ module core
       .clk, .reset, .flush,
       .wr (int_wr), .wr_entry (int_entry), .free (int_free),
       .wb_valid, .wb_tag,
-      .alu_req_valid  (alu_rs_valid),
-      .alu_req_ready,
-      .alu_req,
-      .alu_read_tag   (rd_tag[1:0]),
-      .alu_read_valid (rd_valid[1:0]),
-      .alu_read_data  (rd_data[1:0]),
+      .alu_r_req_valid  (alu_r_rs_valid),
+      .alu_r_req_ready,
+      .alu_r_req,
+      .alu_r_read_tag   (rd_tag[1:0]),
+      .alu_r_read_valid (rd_valid[1:0]),
+      .alu_r_read_data  (rd_data[1:0]),
+      .alu_i_req_valid  (alu_i_rs_valid),
+      .alu_i_req_ready,
+      .alu_i_req,
+      .alu_i_read_tag   (rd_tag[6]),
+      .alu_i_read_valid (rd_valid[6]),
+      .alu_i_read_data  (rd_data[6]),
       .br_req_valid, .br_req_ready, .br_req,
       .br_read_tag    (rd_tag[3:2]),
       .br_read_valid  (rd_valid[3:2]),
@@ -341,14 +359,27 @@ module core
   // Execute. The ROB flush is total, so no request enters a FU during it and
   // flush_age is not used (see the header).
   // ---------------------------------------------------------------------------
-  alu u_alu (
+  // R pipeline: two registers (src2, or imm when use_imm says so).
+  alu #(.IMM_ONLY(1'b0)) u_alu_r (
       .clk, .reset, .flush, .flush_age ('0),
-      .req_valid  (alu_rs_valid && !flush),
-      .req_ready  (alu_req_ready),
-      .req        (alu_req),
-      .resp_valid (alu_resp_valid),
-      .resp_ready (alu_resp_ready),
-      .resp       (alu_resp)
+      .req_valid  (alu_r_rs_valid && !flush),
+      .req_ready  (alu_r_req_ready),
+      .req        (alu_r_req),
+      .resp_valid (alu_r_resp_valid),
+      .resp_ready (alu_r_resp_ready),
+      .resp       (alu_r_resp)
+  );
+
+  // I pipeline: register and immediate. src2 arrives as 0 from the rs_int and
+  // is ignored here; LUI, AUIPC and the JAL link run on this one.
+  alu #(.IMM_ONLY(1'b1)) u_alu_i (
+      .clk, .reset, .flush, .flush_age ('0),
+      .req_valid  (alu_i_rs_valid && !flush),
+      .req_ready  (alu_i_req_ready),
+      .req        (alu_i_req),
+      .resp_valid (alu_i_resp_valid),
+      .resp_ready (alu_i_resp_ready),
+      .resp       (alu_i_resp)
   );
 
   branch_unit u_branch_unit (
@@ -465,7 +496,8 @@ module core
   // ---------------------------------------------------------------------------
   completion u_completion (
       .clk, .reset, .flush,
-      .alu_resp_valid, .alu_resp_ready, .alu_resp,
+      .alu_r_resp_valid, .alu_r_resp_ready, .alu_r_resp,
+      .alu_i_resp_valid, .alu_i_resp_ready, .alu_i_resp,
       .br_resp_valid,  .br_resp_ready,  .br_resp,
       .agu_resp_valid, .agu_resp_ready, .agu_resp, .agu_is_load,
       .lsu_resp_valid, .lsu_resp_ready, .lsu_resp,

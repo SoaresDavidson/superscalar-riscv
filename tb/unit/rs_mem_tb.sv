@@ -35,7 +35,7 @@ module rs_mem_tb;
 
   localparam int W       = 3;
   localparam int ENTRIES = 4;
-  localparam int WB_N    = 3;
+  localparam int WB_N    = 4;   // as the core instantiates it
   localparam int CNT_W   = $clog2(ENTRIES + 1);
 
   // ---------------------------------------------------------------------------

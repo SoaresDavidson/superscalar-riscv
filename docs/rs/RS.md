@@ -10,19 +10,21 @@ Referência: Shen & Lipasti, seção 5.2.6 (dispatching, waiting e issuing).
 
 ## Organização
 
-O Execute tem **uma FU de cada tipo** (decisão da reunião, página Execute):
-uma ALU, uma Branch Unit e uma AGU. A proposta são duas RS, no modelo de
+O Execute tem **4 FUs** (página Execute): duas ALUs inteiras — um pipeline
+tipo R e um tipo I, decisão 18 — uma Branch Unit e uma AGU. A proposta são duas RS, no modelo de
 estações agrupadas (*clustered*) do livro. **Ainda não aprovada:** na wiki,
 a organização e o tamanho das RS seguem em aberto (Home, "Reservation
 Stations"; decisão 15). Ver [Pontos em aberto](#pontos-em-aberto), item 0.
 
 | RS | Entradas | Alimenta | Instruções (`fu_of(op)`) |
 |---|---|---|---|
-| RS INT | `RS_INT_ENTRIES` = 8 | ALU e Branch Unit | `FU_ALU`, `FU_BRANCH` |
+| RS INT | `RS_INT_ENTRIES` = 8 | ALU R, ALU I e Branch Unit | `FU_ALU`, `FU_BRANCH` |
 | RS MEM | `RS_MEM_ENTRIES` = 4 | AGU | `FU_AGU` |
 
-A FU de cada entrada é `fu_of(op)`: uma instrução tem um único destino
-possível, e não há escolha de porta. Os tamanhos são propostas (parâmetros).
+A FU de cada entrada é `fu_of(op)` e, entre as inteiras, o pipeline é
+`alu_pipe_of(op, use_imm)` — a operação sozinha não distingue, porque `add` e
+`addi` são as duas `ALU_ADD`. Uma instrução tem um único destino possível, e
+não há escolha de porta. Os tamanhos são propostas (parâmetros).
 
 O formato das entradas (`rs_int_entry_t`, `rs_mem_entry_t`) está em
 `rtl/dispatch/dispatch_pkg.sv` e é descrito em `docs/dispatch/Dispatch.md`,
@@ -33,14 +35,16 @@ seção "Entrada na RS".
 | Vizinho | Entrega à RS | Recebe da RS |
 |---|---|---|
 | Dispatch | por slot: bit de escrita (`int_wr`, `mem_wr`) e a entrada montada | `int_free`, `mem_free` |
-| Barramentos de write-back | `WB_N` = 3 portas: `wb_valid`, `wb_tag` | nada |
-| Rename (`PRFRename`) | `read_valid`, `read_data` | `read_tag`: 6 portas, 2 por FU |
-| ALU, Branch Unit, AGU | `req_ready` | `req_valid` e `req` (`fu_req_t`) |
+| Barramentos de write-back | `WB_N` = 4 portas: `wb_valid`, `wb_tag` | nada |
+| Rename (`PRFRename`) | `read_valid`, `read_data` | `read_tag`: 7 portas, 2 por porta de FU, 1 para a ALU I |
+| ALU R, ALU I, Branch Unit, AGU | `req_ready` | `req_valid` e `req` (`fu_req_t`) |
 | Controle | `flush` | nada |
 
-Os 3 barramentos são as portas de write-back do banco físico (página
-Execute): ALU, Branch Unit (link do `jalr`) e retorno do load, vindo do
-Memory. A AGU não escreve. Os mesmos sinais chegam às portas `wb_*` do
+Os 4 barramentos são as portas de write-back do banco físico (página
+Execute): ALU R, Branch Unit (link do `jalr`), retorno do load vindo do Memory
+e ALU I. A AGU não escreve. As duas ALUs têm barramentos separados: cada uma
+tem resultado todo ciclo, e um barramento só as limitaria a uma escrita por
+ciclo. Os mesmos sinais chegam às portas `wb_*` do
 `PRFRename`. No livro esse papel é do *common data bus* (CDB); aqui são
 vários barramentos, um por porta de escrita, e por isso o nome `wb_`.
 
@@ -50,8 +54,8 @@ que `req_valid` e `req_ready` estão em 1.
 As RS guardam **só tags** (decisão 16 da wiki): nenhuma entrada guarda
 valores. Os valores são lidos do banco físico na emissão, pelas portas
 `read_tag -> read_valid, read_data` do `PRFRename` (branch `davi#rename`).
-Portas usadas: 0 e 1 pela ALU, 2 e 3 pela Branch Unit, 4 e 5 pela AGU
-(`READ_N` = 6).
+Portas usadas: 0 e 1 pela ALU R, 2 e 3 pela Branch Unit, 4 e 5 pela AGU, 6
+pela ALU I, que lê só `src1` (`READ_N` = 7).
 
 ## Funcionamento
 
@@ -89,9 +93,15 @@ acontecem na borda do relógio.
 
 ### 3. Seleção e emissão
 
-- **RS INT:** dois seletores independentes. O da ALU só considera entradas com
-  `fu_of(op) == FU_ALU`; o da Branch Unit só considera `FU_BRANCH`. Como
-  disputam conjuntos disjuntos de entradas, não há cascata.
+- **RS INT:** três seletores independentes, um por porta de FU. O da ALU R só
+  considera entradas com `fu_of(op) == FU_ALU` e `alu_pipe_of = ALU_PIPE_R`; o
+  da ALU I, as mesmas com `ALU_PIPE_I`; o da Branch Unit só considera
+  `FU_BRANCH`. Como cada entrada tem um único destino possível, os três
+  disputam conjuntos disjuntos de entradas e não há cascata — foi o argumento
+  para a divisão estrita da decisão 18, em vez de deixar a ALU R também pegar
+  formas com imediato quando a ALU I está ocupada.
+- `req_ready = 0` numa porta não segura as outras: a ALU I continua emitindo
+  com a ALU R parada, e vice-versa.
 - **RS MEM:** um seletor, para a única AGU do core (decisão 17). Ela emite
   um acesso por ciclo: **loads primeiro** e, entre dois loads (ou entre dois
   stores), o **mais antigo** pelo `age` (`age_is_younger`). Loads costumam
@@ -113,6 +123,9 @@ acontecem na borda do relógio.
   wakeup, o valor já está gravado no banco; `read_valid` deve sair sempre 1
   (o testbench confere). Uma fonte que a instrução não usa tem tag 0 (`x0`),
   que lê 0.
+- O seletor da ALU I usa **uma** porta de leitura (`src1`) e manda `src2 = 0`
+  no `fu_req_t`; a ALU I o ignora de todo modo, porque o segundo operando dela
+  é sempre o `imm`.
 - A emissão monta o `fu_req_t` a partir da entrada: `src1` e `src2` vêm da
   leitura acima; os demais campos (`op`, `imm`, `use_imm`, `pc`,
   `dst_tag`, `wr_en`, `age`, `pred_taken`, `pred_target`) são copiados. Na RS
@@ -142,7 +155,7 @@ acontecem na borda do relógio.
 
 ## Casos para o testbench
 
-Implementados em `tb/unit/rs_int_tb.sv` (R1 a R13) para a RS INT e em
+Implementados em `tb/unit/rs_int_tb.sv` (R1 a R18) para a RS INT e em
 `tb/unit/rs_mem_tb.sv` (M1 a M13) para a RS MEM. O `rs_mem_tb` cobre também
 os campos de load e de store (M2, M3) e o store que espera o dado (M6).
 
@@ -161,6 +174,12 @@ os campos de load e de store (M2, M3) e o store que espera o dado (M6).
    uma escrita do dispatch.
 9. Reuso de tag depois do flush: um anúncio antigo não pode acordar uma
    entrada nova.
+10. Os dois pipelines inteiros (R14 a R18, decisão 18): uma entrada tipo R e
+    uma tipo I emitindo no mesmo ciclo, cada uma com as suas portas de
+    leitura; as três portas de FU emitindo no mesmo ciclo; dependência entre
+    os dois pipelines, em que o consumidor só sai no ciclo seguinte ao wakeup;
+    back-pressure num pipeline sem travar o outro, nos dois sentidos; e `lui`,
+    `auipc` e o link do `jal` caindo no pipeline I.
 
 ## Síntese (sky130, 25 ns)
 
@@ -253,8 +272,8 @@ seletores ou multiplexadores largos.
    índice.
 2. ~~**RS com valores ou só tags**~~ **Resolvido: só tags** (decisão 16 da
    wiki). A decisão 16 deixa em aberto `READ_N` e o ciclo da leitura; a
-   proposta desta RS é `READ_N` = 6 (2 por FU), lidas no mesmo ciclo da
-   emissão. Em aberto dentro disso: se a leitura passar a ser um estágio
+   decisão 18 fechou `READ_N` = 7 (2 por porta de FU, 1 para a ALU I), lidas
+   no mesmo ciclo da emissão. Em aberto dentro disso: se a leitura passar a ser um estágio
    próprio (registrado) para encurtar o ciclo, a FU recebe a requisição um
    ciclo depois, e o wakeup precisa ser revisto.
 3. **Modelo de flush** (item 6 do `Dispatch.md`). Com flush seletivo, a RS

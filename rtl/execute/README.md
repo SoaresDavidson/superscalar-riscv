@@ -79,6 +79,28 @@ tamanho e o sinal do acesso estão no `AGU_*`, e a semântica de 32 bits está n
 
 ## `alu`
 
+Um módulo, **duas instâncias**: os dois pipelines inteiros da decisão 18. O
+parâmetro `IMM_ONLY` diz de onde vem o segundo operando (`B`), e é a única
+diferença entre elas.
+
+| Instância no `core` | `IMM_ONLY` | `B` | Portas de leitura do banco |
+|---|---|---|---|
+| `u_alu_r` (tipo R) | `1'b0` | `src2`, ou `imm` quando `use_imm = 1` | 2 (`src1`, `src2`) |
+| `u_alu_i` (tipo I) | `1'b1` | **sempre** `imm`; `src2` e `use_imm` são ignorados | 1 (`src1`) |
+
+Quem escolhe o pipeline de cada instrução é `alu_pipe_of(op, use_imm)`, do
+`execute_pkg`, e quem roteia é a `rs_int` (contrato em `rtl/issue/README.md`).
+A operação sozinha não serve: `add` e `addi` são as duas `ALU_ADD`. `ALU_LUI`,
+`ALU_AUIPC` e `ALU_PC4` vão para o pipeline I por não lerem registrador
+nenhum, e o `ALU_PC4` está nomeado na função porque o Decode o entrega com
+`use_imm = 0`.
+
+### Parâmetros
+
+| Parâmetro | Padrão | Descrição |
+|---|---|---|
+| `IMM_ONLY` | `1'b0` | `1`: o segundo operando é sempre `imm` (pipeline tipo I) |
+
 ### Portas
 
 | Porta | Direção | Descrição |
@@ -101,26 +123,40 @@ Uma transferência acontece na borda de subida em que `valid` e `ready` estão a
 - **Flush seletivo**: com `flush = 1`, morrem as instruções **mais novas** que `flush_age` — a guardada na saída (o `resp_valid` é mascarado já no mesmo ciclo) e a que está chegando. Uma instrução **mais antiga** guardada na saída sobrevive.
 - **`x0`**: a ALU não trata `x0`; repassa `wr_en` como recebeu. Cabe ao Decode entregar `wr_en = 0` quando `rd = x0`.
 - **Exceções**: nunca gera (`exception = 0`, `cause = CAUSE_NONE`).
-- Campos ignorados: `pred_taken`, `pred_target`. `src2` é ignorado quando `use_imm = 1`.
+- Campos ignorados: `pred_taken`, `pred_target`. Com `IMM_ONLY = 0`, `src2` é ignorado quando `use_imm = 1`; com `IMM_ONLY = 1`, `src2` e `use_imm` são ignorados **sempre** (a `rs_int` entrega `src2 = 0`).
+- **Igual nos dois pipelines**: a tabela de operações, o registrador de saída, o handshake e o flush seletivo. Só o operando `B` muda.
 
 ### Operações
 
-O segundo operando (`B`) é `imm` quando `use_imm = 1` e `src2` caso contrário.
+O segundo operando (`B`) é `imm` quando `IMM_ONLY = 1`; caso contrário é `imm`
+se `use_imm = 1` e `src2` se não. A tabela vale para os dois pipelines; a
+coluna "pipeline" diz qual deles recebe cada forma na prática.
 
-| `op` | Resultado |
-|---|---|
-| `ALU_ADD` / `ALU_SUB` | `src1 + B` / `src1 - B` (sem detecção de overflow) |
-| `ALU_AND` / `ALU_OR` / `ALU_XOR` | operação bit a bit |
-| `ALU_SLT` / `ALU_SLTU` | 1 se `src1 < B`, com sinal / sem sinal |
-| `ALU_SLL` / `ALU_SRL` / `ALU_SRA` | deslocamento de `src1` pelos **6 bits baixos** de `B` |
-| `ALU_LUI` | `imm` |
-| `ALU_AUIPC` | `pc + imm` |
-| `ALU_ADDW`/`ALU_SUBW`/`ALU_SLLW`/`ALU_SRLW`/`ALU_SRAW` | variantes RV64 `W`: operam nos 32 bits baixos e estendem o sinal do resultado para 64; deslocamento de 5 bits |
-| `ALU_PC4` | `pc + 4` — valor de link do `JAL`, que não passa pela Branch Unit (decisão 7) |
+| `op` | Resultado | Pipeline |
+|---|---|---|
+| `ALU_ADD` / `ALU_SUB` | `src1 + B` / `src1 - B` (sem detecção de overflow) | R (`add`) ou I (`addi`); `sub` só R |
+| `ALU_AND` / `ALU_OR` / `ALU_XOR` | operação bit a bit | R ou I |
+| `ALU_SLT` / `ALU_SLTU` | 1 se `src1 < B`, com sinal / sem sinal | R ou I |
+| `ALU_SLL` / `ALU_SRL` / `ALU_SRA` | deslocamento de `src1` pelos **6 bits baixos** de `B` | R ou I |
+| `ALU_LUI` | `imm` | I |
+| `ALU_AUIPC` | `pc + imm` | I |
+| `ALU_ADDW`/`ALU_SUBW`/`ALU_SLLW`/`ALU_SRLW`/`ALU_SRAW` | variantes RV64 `W`: operam nos 32 bits baixos e estendem o sinal do resultado para 64; deslocamento de 5 bits | R ou I (`subw` só R) |
+| `ALU_PC4` | `pc + 4` — valor de link do `JAL`, que não passa pela Branch Unit (decisão 7) | I |
 
 ### Teste
 
-`make test T=alu` — `tb/unit/alu_tb.sv`: casos dirigidos (limites aritméticos, deslocamentos acima de 32 bits, `slt` vs. `sltu`, imediato, mesmo registrador como fonte e destino, `x0`), back-pressure, flush com instrução mais antiga e mais nova em voo, flush no wraparound de `age` e 500 operações aleatórias contra um modelo de referência, com back-pressure aleatório.
+`make test T=alu` — `tb/unit/alu_tb.sv`, que roda **duas vezes**, uma por
+pipeline (`PARAMS_alu := IMM_ONLY=0 IMM_ONLY=1`). Casos dirigidos (limites
+aritméticos, deslocamentos acima de 32 bits, `slt` vs. `sltu`, imediato,
+`lui`/`auipc`/`pc+4`, todas as formas `W`, mesmo registrador como fonte e
+destino, `x0`), back-pressure, flush com instrução mais antiga e mais nova em
+voo, flush no wraparound de `age` e 500 operações aleatórias contra um modelo
+de referência, com back-pressure aleatório.
+
+Cada caso é escrito em termos de um segundo operando **semântico**, e o
+testbench o coloca onde o pipeline sob teste o lê. Com `IMM_ONLY = 1` ele
+ainda **envenena** `src2` e `use_imm` (`~b` e `~use_imm`), então uma ALU que
+continuasse olhando para esses campos escolheria o valor errado e falharia.
 
 ## `agu`
 

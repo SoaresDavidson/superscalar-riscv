@@ -6,7 +6,10 @@ module retire_team_tb
 );
 
   localparam int W         = 3;
-  localparam int WB_N      = 4;
+  // 5 ROB response ports since decision 18 split the ALU in two pipelines:
+  // 0 ALU R, 1 Branch Unit, 2 AGU (store), 3 load, 4 ALU I. Port 4 is a plain
+  // completion port, exactly like port 0.
+  localparam int WB_N      = 5;
   localparam int ROB_ROWS  = 16;
   localparam int ROB_CNT_W = $clog2(3 * ROB_ROWS + 1);
   localparam int NI        = 512;
@@ -501,11 +504,19 @@ module retire_team_tb
     end
   endtask
 
+  // Integer completions alternate between the two ALU ports, so port 4 (the
+  // I pipeline) is exercised as much as port 0 and a ROB that only looked at
+  // port 0 would hang here.
+  integer alu_port_toggle = 0;
+
   task complete(input integer idx);
     integer port;
     begin
       case (i_kind[idx])
-        K_ALU:   port = 0;
+        K_ALU:   begin
+          port            = (alu_port_toggle == 0) ? 0 : 4;
+          alu_port_toggle = 1 - alu_port_toggle;
+        end
         K_BR:    port = 1;
         K_LD:    port = 3;
         K_ST:    port = 2;

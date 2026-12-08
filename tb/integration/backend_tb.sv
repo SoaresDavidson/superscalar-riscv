@@ -35,9 +35,12 @@ module backend_tb #(
   import dispatch_pkg::*;
 
   localparam int W        = 3;
-  localparam int WB_N     = 3;   // register write-back buses: ALU, Branch Unit, load
-  localparam int READ_N   = 6;
-  localparam int ROB_N    = 4;   // ROB response ports: ALU, Branch Unit, AGU, LSU
+  // Two integer pipelines (decision 18): bus 3 and ROB port 4 are the I one,
+  // appended so the existing indices do not move. READ_N gains port 6, the
+  // single read port of the I pipeline.
+  localparam int WB_N     = 4;   // write-back buses: ALU R, Branch Unit, load, ALU I
+  localparam int READ_N   = 7;
+  localparam int ROB_N    = 5;   // ROB ports: ALU R, Branch Unit, AGU, LSU, ALU I
   localparam int MAX_CYC  = 3000;
 
   logic clk = 1'b0, reset;
@@ -100,8 +103,10 @@ module backend_tb #(
   logic [READ_N-1:0][XLEN-1:0]  rd_data;
 
   // RS -> FUs
-  logic                        alu_req_valid, alu_req_ready;
-  fu_req_t                     alu_req;
+  logic                        alu_r_req_valid, alu_r_req_ready;
+  fu_req_t                     alu_r_req;
+  logic                        alu_i_req_valid, alu_i_req_ready;
+  fu_req_t                     alu_i_req;
   logic                        br_req_valid;
   fu_req_t                     br_req;
   logic                        agu_req_valid, agu_req_ready;
@@ -111,8 +116,10 @@ module backend_tb #(
   exec_op_t                    agu_op;
 
   // FUs -> write-back / ROB
-  logic                        alu_resp_valid, agu_resp_valid;
-  fu_resp_t                    alu_resp, agu_resp;
+  logic                        alu_r_resp_valid, agu_resp_valid;
+  fu_resp_t                    alu_r_resp, agu_resp;
+  logic                        alu_i_resp_valid;
+  fu_resp_t                    alu_i_resp;
   logic                        lsu_valid;        // LSU model answer
   fu_resp_t                    lsu_resp;
 
@@ -185,10 +192,14 @@ module backend_tb #(
       .clk, .reset, .flush,
       .wr (int_wr), .wr_entry (int_entry), .free (int_free),
       .wb_valid, .wb_tag,
-      .alu_req_valid, .alu_req_ready, .alu_req,
-      .alu_read_tag   (rd_tag[1:0]),
-      .alu_read_valid (rd_valid[1:0]),
-      .alu_read_data  (rd_data[1:0]),
+      .alu_r_req_valid, .alu_r_req_ready, .alu_r_req,
+      .alu_r_read_tag   (rd_tag[1:0]),
+      .alu_r_read_valid (rd_valid[1:0]),
+      .alu_r_read_data  (rd_data[1:0]),
+      .alu_i_req_valid, .alu_i_req_ready, .alu_i_req,
+      .alu_i_read_tag   (rd_tag[6]),
+      .alu_i_read_valid (rd_valid[6]),
+      .alu_i_read_data  (rd_data[6]),
       .br_req_valid, .br_req_ready (1'b0), .br_req,     // no Branch Unit yet
       .br_read_tag    (rd_tag[3:2]),
       .br_read_valid  (rd_valid[3:2]),
@@ -208,10 +219,16 @@ module backend_tb #(
 
   // The FUs flush selectively by age; the ROB flushes everything at commit.
   // This program never flushes (checked below), so flush_age is not used.
-  alu u_alu (
+  alu #(.IMM_ONLY(1'b0)) u_alu_r (
       .clk, .reset, .flush, .flush_age ('0),
-      .req_valid (alu_req_valid), .req_ready (alu_req_ready), .req (alu_req),
-      .resp_valid (alu_resp_valid), .resp_ready (1'b1), .resp (alu_resp)
+      .req_valid (alu_r_req_valid), .req_ready (alu_r_req_ready), .req (alu_r_req),
+      .resp_valid (alu_r_resp_valid), .resp_ready (1'b1), .resp (alu_r_resp)
+  );
+
+  alu #(.IMM_ONLY(1'b1)) u_alu_i (
+      .clk, .reset, .flush, .flush_age ('0),
+      .req_valid (alu_i_req_valid), .req_ready (alu_i_req_ready), .req (alu_i_req),
+      .resp_valid (alu_i_resp_valid), .resp_ready (1'b1), .resp (alu_i_resp)
   );
 
   agu u_agu (
@@ -228,9 +245,12 @@ module backend_tb #(
   // ---------------------------------------------------------------------------
   // Register write-back: ALU on bus 0, Branch Unit on bus 1 (absent), load
   // data on bus 2. Only instructions that write a register announce a tag.
-  assign wb_valid[0] = alu_resp_valid && alu_resp.wr_en;
-  assign wb_tag[0]   = alu_resp.dst_tag;
-  assign wb_data[0]  = alu_resp.result;
+  assign wb_valid[0] = alu_r_resp_valid && alu_r_resp.wr_en;
+  assign wb_tag[0]   = alu_r_resp.dst_tag;
+  assign wb_data[0]  = alu_r_resp.result;
+  assign wb_valid[3] = alu_i_resp_valid && alu_i_resp.wr_en;
+  assign wb_tag[3]   = alu_i_resp.dst_tag;
+  assign wb_data[3]  = alu_i_resp.result;
   assign wb_valid[1] = 1'b0;
   assign wb_tag[1]   = '0;
   assign wb_data[1]  = '0;
@@ -246,8 +266,10 @@ module backend_tb #(
 
   logic [ROB_N-1:0]     resp_valid;
   fu_resp_t [ROB_N-1:0] resp;
-  assign resp_valid[0] = alu_resp_valid;
-  assign resp[0]       = alu_resp;
+  assign resp_valid[0] = alu_r_resp_valid;
+  assign resp[0]       = alu_r_resp;
+  assign resp_valid[4] = alu_i_resp_valid;
+  assign resp[4]       = alu_i_resp;
   assign resp_valid[1] = 1'b0;
   assign resp[1]       = '0;
   assign resp_valid[2] = agu_resp_valid && (!agu_is_load || agu_resp.exception);

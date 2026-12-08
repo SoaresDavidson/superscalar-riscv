@@ -1,9 +1,10 @@
 # `completion` — contrato de interface
 
-Recebe as respostas das quatro fontes de resultado (ALU, Branch Unit, AGU e
-dado do load vindo do Memory) e, no mesmo ciclo, liga os 3 barramentos de
-write-back (`PRFRename` e estações de reserva) e as 4 portas de resposta do ROB
-(`retire_team`). É puramente combinacional: o registrador de fim de estágio já
+Recebe as respostas das cinco fontes de resultado (ALU R, ALU I, Branch Unit,
+AGU e dado do load vindo do Memory) e, no mesmo ciclo, liga os 4 barramentos de
+write-back (`PRFRename` e estações de reserva) e as 5 portas de resposta do ROB
+(`retire_team`). As duas ALUs são os dois pipelines inteiros da decisão 18, e
+cada uma tem barramento e porta próprios. É puramente combinacional: o registrador de fim de estágio já
 está na saída de cada FU, e as escritas acontecem nos vizinhos, na borda do
 relógio.
 
@@ -16,8 +17,8 @@ Não tem parâmetros. As duas contagens são fixas:
 
 | Constante | Valor | Significado |
 |---|---|---|
-| `WB_N` | 3 | barramentos de write-back: quem **escreve registrador** (ALU, Branch Unit, load). O `PRFRename`, o `rs_int` e o `rs_mem` precisam ser instanciados com `WB_N = 3` (o padrão do `PRFRename` é 1) |
-| `ROB_N` | 4 | portas de resposta: quem **termina instrução** (ALU, Branch Unit, AGU, load). É o `WB_N = 4` que o `retire_team` exige |
+| `WB_N` | 4 | barramentos de write-back: quem **escreve registrador** (ALU R, Branch Unit, load, ALU I). O `PRFRename`, o `rs_int` e o `rs_mem` precisam ser instanciados com `WB_N = 4` (o padrão do `PRFRename` é 1) |
+| `ROB_N` | 5 | portas de resposta: quem **termina instrução** (ALU R, Branch Unit, AGU, load, ALU I). É o `WB_N = 5` que o `retire_team` exige |
 
 ## Portas
 
@@ -35,8 +36,10 @@ Uma fonte por FU, cada uma com o handshake do projeto. Todas as respostas são
 
 | Porta | Dir. | Liga em | Significado |
 |---|---|---|---|
-| `alu_resp_valid`, `alu_resp` | entrada | `resp_valid`, `resp` da `alu` | resposta da ALU |
-| `alu_resp_ready` | saída | `resp_ready` da `alu` | sempre 1 |
+| `alu_r_resp_valid`, `alu_r_resp` | entrada | `resp_valid`, `resp` da `u_alu_r` | resposta da ALU do tipo R |
+| `alu_r_resp_ready` | saída | `resp_ready` da `u_alu_r` | sempre 1 |
+| `alu_i_resp_valid`, `alu_i_resp` | entrada | `resp_valid`, `resp` da `u_alu_i` | resposta da ALU do tipo I |
+| `alu_i_resp_ready` | saída | `resp_ready` da `u_alu_i` | sempre 1 |
 | `br_resp_valid`, `br_resp` | entrada | Branch Unit (a fazer) | resposta da Branch Unit |
 | `br_resp_ready` | saída | Branch Unit | sempre 1 |
 | `agu_resp_valid`, `agu_resp` | entrada | `resp_valid`, `resp` da `agu` | resposta da AGU |
@@ -69,16 +72,25 @@ Ligação (a mesma tabela do `rtl/issue/README.md`):
 
 | Origem | Barramento `wb[p]` | Porta do ROB |
 |---|---|---|
-| ALU | 0 | 0 |
+| ALU R | 0 | 0 |
 | Branch Unit | 1 | 1 |
 | AGU | — (o resultado é um endereço) | 2, só stores e exceções |
 | Load (Memory) | 2 | 3 |
+| ALU I | 3 | 4 |
+
+A ALU I entrou no fim das duas listas para não mover os índices que já
+existiam: as portas 1, 2 e 3 do ROB são amarradas ao papel dentro do
+`retire_team` (a do redirect e as de exceção), e a 4 é de conclusão simples,
+como a 0. **Sem árbitro entre as duas ALUs**: diferente da AGU, que só responde
+por store ou exceção, uma ALU de 1 ciclo tem resultado todo ciclo, e
+compartilhar barramento ou porta limitaria as duas a uma conclusão por ciclo —
+o gargalo que a decisão 18 remove.
 
 Regras:
 
 ```
 wb_valid[p]       = src_valid && !flush && wr_en && dst_tag != 0 && !exception
-rob_resp_valid[0] = !flush && alu_resp_valid
+rob_resp_valid[0] = !flush && alu_r_resp_valid
 rob_resp_valid[1] = !flush && br_resp_valid
 rob_resp_valid[2] = !flush && agu_resp_valid && (!agu_is_load || exception)
 rob_resp_valid[3] = !flush && lsu_resp_valid
@@ -116,12 +128,14 @@ interface ou a ligação:
 
 ## Teste
 
-`tb/unit/completion_tb.sv` (3024 verificações):
+`tb/unit/completion_tb.sv` (3030 verificações):
 
-- **T1 a T15, dirigidos:** cada caso compara com vetores escritos à mão
+- **T1 a T20, dirigidos:** cada caso compara com vetores escritos à mão
   (quais barramentos e quais portas do ROB ligam) e confere os campos
   repassados. Cobrem ALU, `jalr` e desvio condicional, store, load (inclusive
-  para `x0`), exceções de load e de store, dado do load, tag 0, as quatro
+  para `x0`), exceções de load e de store, dado do load, tag 0, as cinco
   fontes no mesmo ciclo, entradas inválidas com lixo e com `X`, flush, reuso
-  de tag depois do flush e valores-limite.
+  de tag depois do flush e valores-limite. De T16 a T20, a ALU I: sozinha, as
+  duas ALUs no mesmo ciclo (o ponto da decisão 18), as cinco fontes de uma vez
+  com payloads distintos, tag 0 e exceção na ALU I, e o flush matando as duas.
 - **R, aleatório:** 3000 ciclos com flush aleatório, contra as regras.
