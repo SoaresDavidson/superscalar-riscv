@@ -5,3 +5,5 @@ docsDecode/
 superscalar-riscv.wiki/
 runs/
 __pycache__/
+# Lista de arquivos do verible-verilog-ls (gd no editor), gerada localmente.
+verible.filelist
