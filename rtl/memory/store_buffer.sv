@@ -86,7 +86,7 @@ module store_buffer
         xlen_t           lane;  // the data moved to those bytes
     } sb_ent_t;
 
-    // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist): memory_pkg.
+    // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist, sub_mod): memory_pkg.
 
     // ---------------------------------------------------------------------------
     // State. ent[i] is store buffer entry i; an ent_ array (ent_vis,
@@ -102,7 +102,7 @@ module store_buffer
     always_comb begin
         for (int i = 0; i < N; i++) begin
             ent_vis[i]  = ent[i].state inside {S_FIN, S_COMP};
-            ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
+            ent_dist[i] = sub_mod(i, sb_ptr_idx(head), N);
         end
     end
 
@@ -202,7 +202,7 @@ module store_buffer
     // Entries committed in this cycle: they survive a flush of the same cycle.
     logic committing[N];
     for (genvar i = 0; i < N; i++) begin : g_cm
-        assign committing[i] = ((i + N - sb_ptr_idx(commit_ptr)) % N) < n_commit;
+        assign committing[i] = sub_mod(i, sb_ptr_idx(commit_ptr), N) < n_commit;
     end
 
     logic unused_resp;  // fields of the store's response the buffer does not need

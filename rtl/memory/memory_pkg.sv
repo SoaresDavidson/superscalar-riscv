@@ -107,6 +107,22 @@ package memory_pkg;
   endfunction
 
   // ---------------------------------------------------------------------
+  // (a - b) mod m, for a and b below m: a - b, plus m when that goes below
+  // zero. Not written as %: with int operands Yosys cannot tell they stay
+  // below m, and a % by an m that is not a power of 2 (the store buffer has
+  // 12 entries) became a 32-bit divider, one per call. m is at most
+  // 2 * *_ENTRIES, which fits in LSQ_IDX_W bits; d has one bit more for the
+  // borrow. Both forms give the same result whenever a, b < m.
+  // ---------------------------------------------------------------------
+  function automatic int unsigned sub_mod(input int unsigned a, input int unsigned b,
+                                          input int unsigned m);
+    logic [LSQ_IDX_W:0] d;
+    d = (LSQ_IDX_W + 1)'(a) - (LSQ_IDX_W + 1)'(b);
+    if (d[LSQ_IDX_W]) d = d + (LSQ_IDX_W + 1)'(m);
+    return int'(d);
+  endfunction
+
+  // ---------------------------------------------------------------------
   // Store buffer pointers
   // ---------------------------------------------------------------------
   // Entry index, without the wrap bit.
@@ -121,7 +137,7 @@ package memory_pkg;
 
   // How far a is after b, in entries (0..2N-1).
   function automatic int unsigned sb_ptr_dist(input sb_ptr_t a, input sb_ptr_t b);
-    return (sb_ptr_ord(a) + 2 * SB_ENTRIES - sb_ptr_ord(b)) % (2 * SB_ENTRIES);
+    return sub_mod(sb_ptr_ord(a), sb_ptr_ord(b), 2 * SB_ENTRIES);
   endfunction
 
   // ---------------------------------------------------------------------
@@ -136,7 +152,7 @@ package memory_pkg;
   endfunction
 
   function automatic int unsigned lb_ptr_dist(input lb_ptr_t a, input lb_ptr_t b);
-    return (lb_ptr_ord(a) + 2 * LB_ENTRIES - lb_ptr_ord(b)) % (2 * LB_ENTRIES);
+    return sub_mod(lb_ptr_ord(a), lb_ptr_ord(b), 2 * LB_ENTRIES);
   endfunction
 
 endpackage
