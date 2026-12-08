@@ -16,7 +16,7 @@ module rs_mem
 #(
     parameter  int W       = 3,   // writes per cycle (bundle width)
     parameter  int ENTRIES = 4,   // RS_MEM_ENTRIES
-    parameter  int WB_N    = 3,   // write-back buses: ALU, Branch Unit, load
+    parameter  int WB_N    = 4,   // buses: ALU R, Branch Unit, load, ALU I
     localparam int CNT_W   = $clog2(ENTRIES + 1),
     localparam int SLOT_W  = (W > 1) ? $clog2(W) : 1,  // slot index
     localparam int IDX_W   = $clog2(ENTRIES)            // entry index

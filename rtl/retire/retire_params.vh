@@ -30,7 +30,7 @@
 `endif
 
 `ifndef RETIRE_WB_PORTS
-`define RETIRE_WB_PORTS 4
+`define RETIRE_WB_PORTS 5
 `endif
 
 `ifndef RETIRE_XC_PORTS

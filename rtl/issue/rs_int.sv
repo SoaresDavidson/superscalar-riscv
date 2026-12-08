@@ -5,13 +5,23 @@
 // Entries hold tags only. At issue, the source tags of the selected entry
 // drive the PRF read ports and fu_req_t.src1/src2 take the read data, in the
 // same cycle.
+//
+// Three independent selectors, one per FU port (decision 18): the R integer
+// pipeline, the I integer pipeline and the Branch Unit. The two integer
+// pipelines are told apart by alu_pipe_of(op, use_imm) -- the op alone cannot
+// do it, since ADD and ADDI are both ALU_ADD. The three ready sets are
+// DISJOINT (every entry has exactly one destination port), so the selectors
+// never contend and there is no cascade between them.
+//
+// The I pipeline takes its second operand from imm, so it needs ONE PRF read
+// port, not two: alu_i_read_* is scalar.
 module rs_int
   import execute_pkg::*;
   import dispatch_pkg::*;
 #(
     parameter  int W       = 3,   // writes per cycle (bundle width)
     parameter  int ENTRIES = 8,   // RS_INT_ENTRIES
-    parameter  int WB_N    = 3,   // write-back buses: ALU, Branch Unit, load
+    parameter  int WB_N    = 4,   // buses: ALU R, Branch Unit, load, ALU I
     localparam int CNT_W   = $clog2(ENTRIES + 1),
     localparam int SLOT_W  = (W > 1) ? $clog2(W) : 1,  // slot index
     localparam int IDX_W   = $clog2(ENTRIES)            // entry index
@@ -29,15 +39,27 @@ module rs_int
     input  logic [WB_N-1:0]            wb_valid,
     input  logic [WB_N-1:0][TAG_W-1:0] wb_tag,
 
-    // ALU: request and its two PRF read ports (PRFRename read ports 0 and 1)
-    output logic                       alu_req_valid,
-    input  logic                       alu_req_ready,
-    output fu_req_t                    alu_req,
-    output logic [1:0][TAG_W-1:0]      alu_read_tag,
+    // ALU R (two registers): request and its two PRF read ports
+    // (PRFRename read ports 0 and 1)
+    output logic                       alu_r_req_valid,
+    input  logic                       alu_r_req_ready,
+    output fu_req_t                    alu_r_req,
+    output logic [1:0][TAG_W-1:0]      alu_r_read_tag,
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [1:0]                 alu_read_valid,  // always 1 at issue, see RS.md
+    input  logic [1:0]                 alu_r_read_valid,  // always 1 at issue, see RS.md
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic [1:0][XLEN-1:0]       alu_read_data,
+    input  logic [1:0][XLEN-1:0]       alu_r_read_data,
+
+    // ALU I (register and immediate): one read port only, for src1
+    // (PRFRename read port 6)
+    output logic                       alu_i_req_valid,
+    input  logic                       alu_i_req_ready,
+    output fu_req_t                    alu_i_req,
+    output logic [TAG_W-1:0]           alu_i_read_tag,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic                       alu_i_read_valid,  // always 1 at issue, see RS.md
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [XLEN-1:0]            alu_i_read_data,
 
     // Branch Unit: same shape (PRFRename read ports 2 and 3)
     output logic                       br_req_valid,
@@ -58,19 +80,25 @@ module rs_int
   // Per-entry flags. Fields are read from a copy of q[i] (Icarus cannot read
   // q[i].field with a variable index).
   logic [ENTRIES-1:0] busy;
-  logic [ENTRIES-1:0] rdy_alu;   // ready and bound to the ALU
-  logic [ENTRIES-1:0] rdy_br;    // ready and bound to the Branch Unit
+  logic [ENTRIES-1:0] rdy_alu_r;  // ready and bound to the R integer pipeline
+  logic [ENTRIES-1:0] rdy_alu_i;  // ready and bound to the I integer pipeline
+  logic [ENTRIES-1:0] rdy_br;     // ready and bound to the Branch Unit
 
   for (genvar i = 0; i < ENTRIES; i++) begin : g_entry
     /* verilator lint_off UNUSEDSIGNAL */
-    rs_int_entry_t e;   // only busy, ready bits and op are read here
+    rs_int_entry_t e;   // only busy, ready bits, op and use_imm are read here
     /* verilator lint_on UNUSEDSIGNAL */
     fu_kind_t      f;
-    assign e          = q[i];
-    assign busy[i]    = e.busy;
-    assign f          = fu_of(e.op);
-    assign rdy_alu[i] = e.busy && e.src1_ready && e.src2_ready && f == FU_ALU;
-    assign rdy_br[i]  = e.busy && e.src1_ready && e.src2_ready && f == FU_BRANCH;
+    alu_pipe_t     pipe;
+    logic          rdy;
+    assign e            = q[i];
+    assign busy[i]      = e.busy;
+    assign f            = fu_of(e.op);
+    assign pipe         = alu_pipe_of(e.op, e.use_imm);
+    assign rdy          = e.busy && e.src1_ready && e.src2_ready;
+    assign rdy_alu_r[i] = rdy && f == FU_ALU && pipe == ALU_PIPE_R;
+    assign rdy_alu_i[i] = rdy && f == FU_ALU && pipe == ALU_PIPE_I;
+    assign rdy_br[i]    = rdy && f == FU_BRANCH;
   end
 
   // Free entries at the start of the cycle. Entries freed by an issue in this
@@ -116,24 +144,28 @@ module rs_int
   end
 
   // ---------------------------------------------------------------------------
-  // Select and issue: one selector per FU, lowest ready index first. The loop
-  // runs downward so the last match (the lowest index) wins. Ready bits are
-  // registered, so an entry woken in this cycle issues in the next one.
+  // Select and issue: one selector per FU port, lowest ready index first. The
+  // loop runs downward so the last match (the lowest index) wins. Ready bits
+  // are registered, so an entry woken in this cycle issues in the next one.
+  // The three ready masks are disjoint, so the selectors are independent.
   // ---------------------------------------------------------------------------
-  logic             alu_found, br_found;
-  logic [IDX_W-1:0] alu_idx,   br_idx;
+  logic             alu_r_found, alu_i_found, br_found;
+  logic [IDX_W-1:0] alu_r_idx,   alu_i_idx,   br_idx;
 
   always_comb begin
-    alu_found = 1'b0;  alu_idx = '0;
-    br_found  = 1'b0;  br_idx  = '0;
+    alu_r_found = 1'b0;  alu_r_idx = '0;
+    alu_i_found = 1'b0;  alu_i_idx = '0;
+    br_found    = 1'b0;  br_idx    = '0;
     for (int i = ENTRIES - 1; i >= 0; i--) begin
-      if (rdy_alu[i]) begin alu_found = 1'b1; alu_idx = IDX_W'(i); end
-      if (rdy_br[i])  begin br_found  = 1'b1; br_idx  = IDX_W'(i); end
+      if (rdy_alu_r[i]) begin alu_r_found = 1'b1; alu_r_idx = IDX_W'(i); end
+      if (rdy_alu_i[i]) begin alu_i_found = 1'b1; alu_i_idx = IDX_W'(i); end
+      if (rdy_br[i])    begin br_found    = 1'b1; br_idx    = IDX_W'(i); end
     end
   end
 
-  rs_int_entry_t sa, sb;   // selected entries
-  assign sa = q[alu_idx];
+  rs_int_entry_t sa, si, sb;   // selected entries
+  assign sa = q[alu_r_idx];
+  assign si = q[alu_i_idx];
   assign sb = q[br_idx];
 
   // Source tags and ready bits stay behind; the rest goes to the FU.
@@ -156,20 +188,25 @@ module rs_int
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  assign alu_read_tag[0] = sa.src1_tag;
-  assign alu_read_tag[1] = sa.src2_tag;
-  assign br_read_tag[0]  = sb.src1_tag;
-  assign br_read_tag[1]  = sb.src2_tag;
+  assign alu_r_read_tag[0] = sa.src1_tag;
+  assign alu_r_read_tag[1] = sa.src2_tag;
+  assign alu_i_read_tag    = si.src1_tag;   // src2 is unused on this pipeline
+  assign br_read_tag[0]    = sb.src1_tag;
+  assign br_read_tag[1]    = sb.src2_tag;
 
   // No request during flush: the selected instruction is on the wrong path.
-  assign alu_req_valid = alu_found && !flush;
-  assign br_req_valid  = br_found  && !flush;
-  assign alu_req       = make_req(sa, alu_read_data[0], alu_read_data[1]);
-  assign br_req        = make_req(sb, br_read_data[0],  br_read_data[1]);
+  assign alu_r_req_valid = alu_r_found && !flush;
+  assign alu_i_req_valid = alu_i_found && !flush;
+  assign br_req_valid    = br_found    && !flush;
+  assign alu_r_req       = make_req(sa, alu_r_read_data[0], alu_r_read_data[1]);
+  // src2 goes out as 0: the I pipeline takes its second operand from imm.
+  assign alu_i_req       = make_req(si, alu_i_read_data, '0);
+  assign br_req          = make_req(sb, br_read_data[0],  br_read_data[1]);
 
-  logic alu_issue, br_issue;   // transfer to the FU at the next edge
-  assign alu_issue = alu_req_valid && alu_req_ready;
-  assign br_issue  = br_req_valid  && br_req_ready;
+  logic alu_r_issue, alu_i_issue, br_issue;   // transfer to the FU at the next edge
+  assign alu_r_issue = alu_r_req_valid && alu_r_req_ready;
+  assign alu_i_issue = alu_i_req_valid && alu_i_req_ready;
+  assign br_issue    = br_req_valid    && br_req_ready;
 
   // ---------------------------------------------------------------------------
   // Wakeup: a source becomes ready at the edge when a write-back bus carries
@@ -218,8 +255,9 @@ module rs_int
     end else begin
       for (int i = 0; i < ENTRIES; i++)
         if (alloc[i]) q[i] <= woken_in[i];
-        else if ((alu_issue && alu_idx == IDX_W'(i)) ||
-                 (br_issue  && br_idx  == IDX_W'(i)))
+        else if ((alu_r_issue && alu_r_idx == IDX_W'(i)) ||
+                 (alu_i_issue && alu_i_idx == IDX_W'(i)) ||
+                 (br_issue    && br_idx    == IDX_W'(i)))
           q[i] <= '0;
         else q[i] <= woken_q[i];
     end

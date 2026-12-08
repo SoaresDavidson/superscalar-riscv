@@ -61,6 +61,7 @@ module core_tb #(
   import memory_pkg::*;
 
   localparam int    W        = 3;
+  localparam int    WB_N     = 4;   // register write-back buses of the core
   localparam int    MAX_CYC  = 3000 + 100 * MEM_LAT;
   localparam xlen_t RESET_PC = 64'h0000_1000;
   localparam xlen_t MTVEC    = 64'h0;
@@ -303,7 +304,10 @@ module core_tb #(
   // Sample on the falling edge, when every registered output is stable.
   always @(negedge clk) begin
     if (!reset) begin
-      for (int p = 0; p < 3; p++)
+      // One bus per register writer: ALU R, Branch Unit, load, ALU I
+      // (decision 18 added the fourth). Snooping fewer than all of them
+      // leaves val_by_tag at X for whatever the missed bus produced.
+      for (int p = 0; p < WB_N; p++)
         if (u_core.wb_valid[p]) val_by_tag[u_core.wb_tag[p]] = u_core.wb_data[p];
 
       if (u_core.viol_valid) n_viol++;
