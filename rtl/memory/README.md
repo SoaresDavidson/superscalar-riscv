@@ -69,6 +69,10 @@ ponteiros contam o índice módulo 12 e têm um bit de volta (`sb_ptr_add`,
   um store por ciclo, mas o buffer conta todos os bits de `st_commit`.
 - `wr.addr` é alinhado em 8 bytes, `wr.data` já traz os bytes na posição e
   `wr.strb` marca os bytes gravados.
+- A entrada (`sb_ent_t`) guarda o store na forma que a busca e a escrita usam:
+  `dw` (número da palavra de 64 bits), `mask` (bytes gravados) e `lane` (dado
+  deslocado para esses bytes). A AGU calcula os três uma vez, na escrita da
+  entrada, e o buffer não guarda o endereço de byte nem o `op`.
 - No flush, as entradas *reservada* e *finished* voltam a *livre* e o `tail`
   recua para o `commit_ptr`. As *completed* ficam e continuam visíveis para os
   loads. Um `st_commit` do mesmo ciclo é aplicado antes do flush.

@@ -19,220 +19,236 @@
 // the load. A reserved entry has no address yet and is skipped (the load
 // speculates; the load buffer checks later).
 module store_buffer
-  import execute_pkg::*;
-  import memory_pkg::*;
+    import execute_pkg::*;
+    import memory_pkg::*;
 #(
-    parameter  int W        = 3,   // bundle width: reservations and commits per cycle
+    parameter  int W        = 3,                       // bundle width: reservations and commits per cycle
     localparam int SB_CNT_W = $clog2(SB_ENTRIES + 1),
     localparam int N        = SB_ENTRIES
 ) (
-    input  logic clk,
-    input  logic reset,
-    input  logic flush,                  // drops what is not completed
+    input logic clk,
+    input logic reset,
+    input logic flush,  // drops what is not completed
 
     // Dispatch
-    input  logic [W-1:0]        sb_alloc,
-    output logic [SB_CNT_W-1:0] sb_free,
-    output sb_ptr_t             sb_tail,
+    input  logic    [       W-1:0] sb_alloc,
+    output logic    [SB_CNT_W-1:0] sb_free,
+    output sb_ptr_t                sb_tail,
 
     // AGU, with a store
-    input  logic                st_valid,
-    input  fu_resp_t            st_resp,   // address in result; exception
-    input  xlen_t               st_data,
-    input  exec_op_t            st_op,
-    input  lsq_idx_t            st_idx,
+    input logic     st_valid,
+    input fu_resp_t st_resp,   // address in result; exception
+    input xlen_t    st_data,
+    input exec_op_t st_op,
+    input lsq_idx_t st_idx,
 
     // ROB
-    input  logic [W-1:0]        st_commit,
-    output logic                lsu_ready,
+    input  logic [W-1:0] st_commit,
+    output logic         lsu_ready,
 
     // Data memory: write port
-    output logic                wr_valid,
-    input  logic                wr_ready,
-    output dmem_wr_t            wr,
+    output logic     wr_valid,
+    input  logic     wr_ready,
+    output dmem_wr_t wr,
 
     // A store left the buffer (for the load buffer)
-    output logic                ret_valid,
-    output sb_ptr_t             ret_idx,
+    output logic    ret_valid,
+    output sb_ptr_t ret_idx,
 
     // Forwarding search (from the load side)
-    input  fw_req_t             fw_req,
-    output fw_resp_t            fw_resp,
+    input  fw_req_t  fw_req,
+    output fw_resp_t fw_resp,
 
-    output logic                sb_empty
+    output logic sb_empty
 );
 
-  typedef enum logic [1:0] {
-    S_FREE,
-    S_RES,    // reserved: no address or data yet
-    S_FIN,    // finished: address and data, speculative
-    S_COMP    // completed: committed, waiting to write
-  } state_t;
+    typedef enum logic [1:0] {
+        S_FREE,
+        S_RES,   // reserved: no address or data yet
+        S_FIN,   // finished: address and data, speculative
+        S_COMP   // completed: committed, waiting to write
+    } state_t;
 
-  // One entry. The AGU writes addr, data and op; the reset clears only state.
-  typedef struct packed {
-    state_t   state;
-    xlen_t    addr;
-    xlen_t    data;
-    exec_op_t op;
-  } sb_ent_t;
+    // One entry. The reset clears only state. The AGU writes the other fields
+    // already in the form the search and the memory write use, so the shift
+    // and the mask decode happen once, at the write port, not once per entry.
+    //
+    // dw is the doubleword number (address >> 3), not the byte address with
+    // the low 3 bits zeroed: both name the same 8-byte word, and the number is
+    // 3 bits narrower, so every comparator in the search is smaller. Accesses
+    // are aligned (decision 8), so none spans two doublewords, and two accesses
+    // can overlap only if their doubleword numbers are equal. The low 3 bits
+    // live on in mask and lane.
+    typedef struct packed {
+        state_t          state;
+        logic [XLEN-4:0] dw;    // doubleword number
+        logic [7:0]      mask;  // bytes of the doubleword the store writes
+        xlen_t           lane;  // the data moved to those bytes
+    } sb_ent_t;
 
-  // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist): memory_pkg.
+    // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist): memory_pkg.
 
-  // ---------------------------------------------------------------------------
-  // State. ent[i] is store buffer entry i; an ent_ array (ent_mask, ent_dw,
-  // ...) is a per-entry view computed from it.
-  // ---------------------------------------------------------------------------
-  sb_ptr_t head, commit_ptr, tail;
-  sb_ent_t ent [N];
+    // ---------------------------------------------------------------------------
+    // State. ent[i] is store buffer entry i; an ent_ array (ent_vis,
+    // ent_dist) is a per-entry view computed from it.
+    // ---------------------------------------------------------------------------
+    sb_ptr_t head, commit_ptr, tail;
+    sb_ent_t ent[N];
 
-  // Per-entry views for the search and the write.
-  logic [7:0]      ent_mask [N];
-  xlen_t           ent_lane [N];
-  // Doubleword number (address >> 3), not the byte address with the low 3
-  // bits zeroed: both name the same 8-byte word, and the number is 3 bits
-  // narrower, so every comparator in the search is smaller. Accesses are
-  // aligned (decision 8), so none spans two doublewords, and two accesses can
-  // overlap only if their doubleword numbers are equal. The low 3 bits are not
-  // lost: they stay in ent[i].addr and give ent_mask and ent_lane.
-  logic [XLEN-4:0] ent_dw   [N];
-  logic            ent_vis  [N];   // finished or completed: visible to loads
-  logic [31:0]     ent_dist [N];   // entries after the head
+    // Per-entry views for the search.
+    logic        ent_vis [N];  // finished or completed: visible to loads
+    logic [31:0] ent_dist[N];  // entries after the head
 
-  always_comb begin
-    for (int i = 0; i < N; i++) begin
-      ent_mask[i] = byte_mask(ent[i].addr, ent[i].op);
-      ent_lane[i] = lane(ent[i].addr, ent[i].data);
-      ent_dw[i]   = dw_of(ent[i].addr);
-      ent_vis[i]  = ent[i].state inside {S_FIN, S_COMP};
-      ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
-    end
-  end
-
-  // Counts and distances are logic [31:0], not int unsigned: int is a 2-state
-  // type with an initial value of 0, which slang passes to Yosys as an init
-  // value, and Yosys then aborts on conflicting init values.
-  logic [31:0] used_entries;   // reserved, finished or completed (0..N)
-  assign used_entries = sb_ptr_dist(tail, head);
-  assign sb_free      = SB_CNT_W'(N - used_entries);
-  assign sb_tail      = tail;
-  assign sb_empty     = (used_entries == 0);
-  assign lsu_ready    = 1'b1;
-
-  // ---------------------------------------------------------------------------
-  // Write to memory: the completed entry at the head
-  // ---------------------------------------------------------------------------
-  logic [SB_PTR_W-2:0] hd;   // index of the head entry
-  assign hd        = (SB_PTR_W-1)'(sb_ptr_idx(head));
-
-  // Entries written by the always_ff below. Computed here, not inside it: a
-  // function call in the index of a nonblocking write makes version 5.032 of
-  // the linter abort with an internal error (V3Delayed, "Multiple Write refs
-  // on LHS of NBA").
-  logic [SB_PTR_W-2:0] st_i;          // entry the AGU fills
-  logic [SB_PTR_W-2:0] alloc_i [W];   // entry reserved by bundle slot g
-  assign st_i      = (SB_PTR_W-1)'(sb_ptr_idx(sb_ptr_t'(st_idx)));
-  for (genvar g = 0; g < W; g++) begin : g_alloc_i
-    assign alloc_i[g] = (SB_PTR_W-1)'(sb_ptr_idx(sb_ptr_add(tail, g)));
-  end
-
-  assign wr_valid  = (commit_ptr != head);
-  assign wr        = '{addr: {ent_dw[hd], 3'b000},   // back to a byte address
-                       data: ent_lane[hd],
-                       strb: ent_mask[hd]};
-  assign ret_valid = wr_valid && wr_ready;
-  assign ret_idx   = head;
-
-  // ---------------------------------------------------------------------------
-  // Forwarding search
-  // ---------------------------------------------------------------------------
-  logic [7:0]      ld_mask;
-  logic [XLEN-4:0] ld_dw;
-  logic [31:0]     color_d;
-  logic            color_ok;   // the color points to an entry still in the buffer
-
-  assign ld_mask  = byte_mask(fw_req.addr, fw_req.op);
-  assign ld_dw    = dw_of(fw_req.addr);   // doubleword number of the load, as ent_dw
-  assign color_d  = sb_ptr_dist(fw_req.color, head);
-  assign color_ok = color_d < used_entries;
-
-  logic                found;
-  logic [SB_PTR_W-2:0] best;     // entry index of the store found
-  logic [31:0]         best_d;   // its distance from the head
-
-  always_comb begin
-    found  = 1'b0;
-    best   = 0;
-    best_d = 0;
-    for (int i = 0; i < N; i++)
-      if (color_ok && ent_vis[i] && ent_dist[i] <= color_d && ent_dw[i] == ld_dw &&
-          (ent_mask[i] & ld_mask) != '0 && (!found || ent_dist[i] > best_d)) begin
-        found  = 1'b1;
-        best   = (SB_PTR_W-1)'(i);
-        best_d = ent_dist[i];
-      end
-  end
-
-  assign fw_resp = '{match: found,
-                     full:  found && ((ld_mask & ~ent_mask[best]) == '0),
-                     data:  ent_lane[best],
-                     idx:   sb_ptr_add(head, best_d)};
-
-  // ---------------------------------------------------------------------------
-  // Update
-  // ---------------------------------------------------------------------------
-  logic [31:0] n_alloc, n_commit;
-  assign n_alloc  = 32'($countones(sb_alloc));
-  assign n_commit = 32'($countones(st_commit));
-
-  // Entries committed in this cycle: they survive a flush of the same cycle.
-  logic committing [N];
-  for (genvar i = 0; i < N; i++) begin : g_cm
-    assign committing[i] = ((i + N - sb_ptr_idx(commit_ptr)) % N) < n_commit;
-  end
-
-  logic unused_resp;   // fields of the store's response the buffer does not need
-  assign unused_resp = &{1'b0, st_resp.dst_tag, st_resp.wr_en, st_resp.age, st_resp.cause};
-
-  sb_ptr_t commit_ptr_next;
-  assign commit_ptr_next = sb_ptr_add(commit_ptr, n_commit);
-
-  always_ff @(posedge clk) begin
-    if (reset) begin
-      head       <= '0;
-      commit_ptr <= '0;
-      tail       <= '0;
-      for (int i = 0; i < N; i++) ent[i].state <= S_FREE;
-    end else begin
-      // Retire: the head entry was written.
-      if (ret_valid) begin
-        ent[hd].state <= S_FREE;
-        head   <= sb_ptr_add(head, 1);
-      end
-
-      // Commit: finished -> completed.
-      for (int i = 0; i < N; i++)
-        if (committing[i]) ent[i].state <= S_COMP;
-      commit_ptr <= commit_ptr_next;
-
-      if (flush) begin
-        // Everything not completed goes back to free; the tail returns to
-        // the completed boundary, after this cycle's commit.
-        for (int i = 0; i < N; i++)
-          if (!committing[i] && ent[i].state inside {S_RES, S_FIN})
-            ent[i].state <= S_FREE;
-        tail <= commit_ptr_next;
-      end else begin
-        // Execution: the AGU fills the store's reserved entry.
-        if (st_valid && !st_resp.exception) begin
-          ent[st_i] <= '{state: S_FIN, addr: st_resp.result, data: st_data, op: st_op};
+    always_comb begin
+        for (int i = 0; i < N; i++) begin
+            ent_vis[i]  = ent[i].state inside {S_FIN, S_COMP};
+            ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
         end
-        // Reservation: entries from the tail.
-        for (int j = 0; j < W; j++)
-          if (j < n_alloc) ent[alloc_i[j]].state <= S_RES;
-        tail <= sb_ptr_add(tail, n_alloc);
-      end
     end
-  end
+
+    // Counts and distances are logic [31:0], not int unsigned: int is a 2-state
+    // type with an initial value of 0, which slang passes to Yosys as an init
+    // value, and Yosys then aborts on conflicting init values.
+    logic [31:0] used_entries;  // reserved, finished or completed (0..N)
+    assign used_entries = sb_ptr_dist(tail, head);
+    assign sb_free      = SB_CNT_W'(N - used_entries);
+    assign sb_tail      = tail;
+    assign sb_empty     = (used_entries == 0);
+    assign lsu_ready    = 1'b1;
+
+    // ---------------------------------------------------------------------------
+    // Write to memory: the completed entry at the head
+    // ---------------------------------------------------------------------------
+    logic [SB_PTR_W-2:0] hd;  // index of the head entry
+    assign hd = (SB_PTR_W - 1)'(sb_ptr_idx(head));
+
+    // The head entry, picked by a loop over constant indices. Reading
+    // ent[hd] (or ent[best] below) with a variable index makes Yosys infer ent
+    // as a memory with one row per index value: 16 rows for a 4-bit index,
+    // four of them flops that no write reaches.
+    sb_ent_t hd_ent;
+    always_comb begin
+        hd_ent = '0;
+        for (int i = 0; i < N; i++) if (hd == (SB_PTR_W - 1)'(i)) hd_ent = ent[i];
+    end
+
+    // Entries written by the always_ff below. Computed here, not inside it: a
+    // function call in the index of a nonblocking write makes version 5.032 of
+    // the linter abort with an internal error (V3Delayed, "Multiple Write refs
+    // on LHS of NBA").
+    logic [SB_PTR_W-2:0] st_i;  // entry the AGU fills
+    logic [SB_PTR_W-2:0] alloc_i                      [W];  // entry reserved by bundle slot g
+    assign st_i = (SB_PTR_W - 1)'(sb_ptr_idx(sb_ptr_t'(st_idx)));
+    for (genvar g = 0; g < W; g++) begin : g_alloc_i
+        assign alloc_i[g] = (SB_PTR_W - 1)'(sb_ptr_idx(sb_ptr_add(tail, g)));
+    end
+
+    assign wr_valid  = (commit_ptr != head);
+    assign wr        = '{
+            addr: {hd_ent.dw, 3'b000},  // back to a byte address
+            data: hd_ent.lane,
+            strb: hd_ent.mask
+        };
+    assign ret_valid = wr_valid && wr_ready;
+    assign ret_idx   = head;
+
+    // ---------------------------------------------------------------------------
+    // Forwarding search
+    // ---------------------------------------------------------------------------
+    logic [     7:0] ld_mask;
+    logic [XLEN-4:0] ld_dw;
+    logic [    31:0] color_d;
+    logic            color_ok;  // the color points to an entry still in the buffer
+
+    assign ld_mask  = byte_mask(fw_req.addr, fw_req.op);
+    assign ld_dw    = dw_of(fw_req.addr);   // doubleword number of the load, as ent[i].dw
+    assign color_d  = sb_ptr_dist(fw_req.color, head);
+    assign color_ok = color_d < used_entries;
+
+    logic        found;
+    sb_ent_t     best;    // the store found
+    logic [31:0] best_d;  // its distance from the head
+
+    always_comb begin
+        found  = 1'b0;
+        best   = '0;
+        best_d = 0;
+        for (int i = 0; i < N; i++)
+        if (color_ok && ent_vis[i] && ent_dist[i] <= color_d && ent[i].dw == ld_dw &&
+          (ent[i].mask & ld_mask) != '0 && (!found || ent_dist[i] > best_d)) begin
+            found  = 1'b1;
+            best   = ent[i];
+            best_d = ent_dist[i];
+        end
+    end
+
+    logic unused_pick;  // fields of the picked entries the write and the answer do not need
+    assign unused_pick = &{1'b0, hd_ent.state, best.state, best.dw};
+
+    assign fw_resp = '{
+            match: found,
+            full: found && ((ld_mask & ~best.mask) == '0),
+            data: best.lane,
+            idx: sb_ptr_add(head, best_d)
+        };
+
+    // ---------------------------------------------------------------------------
+    // Update
+    // ---------------------------------------------------------------------------
+    logic [31:0] n_alloc, n_commit;
+    assign n_alloc  = 32'($countones(sb_alloc));
+    assign n_commit = 32'($countones(st_commit));
+
+    // Entries committed in this cycle: they survive a flush of the same cycle.
+    logic committing[N];
+    for (genvar i = 0; i < N; i++) begin : g_cm
+        assign committing[i] = ((i + N - sb_ptr_idx(commit_ptr)) % N) < n_commit;
+    end
+
+    logic unused_resp;  // fields of the store's response the buffer does not need
+    assign unused_resp = &{1'b0, st_resp.dst_tag, st_resp.wr_en, st_resp.age, st_resp.cause};
+
+    sb_ptr_t commit_ptr_next;
+    assign commit_ptr_next = sb_ptr_add(commit_ptr, n_commit);
+
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            head       <= '0;
+            commit_ptr <= '0;
+            tail       <= '0;
+            for (int i = 0; i < N; i++) ent[i].state <= S_FREE;
+        end else begin
+            // Retire: the head entry was written.
+            if (ret_valid) begin
+                ent[hd].state <= S_FREE;
+                head <= sb_ptr_add(head, 1);
+            end
+
+            // Commit: finished -> completed.
+            for (int i = 0; i < N; i++) if (committing[i]) ent[i].state <= S_COMP;
+            commit_ptr <= commit_ptr_next;
+
+            if (flush) begin
+                // Everything not completed goes back to free; the tail returns to
+                // the completed boundary, after this cycle's commit.
+                for (int i = 0; i < N; i++)
+                if (!committing[i] && ent[i].state inside {S_RES, S_FIN}) ent[i].state <= S_FREE;
+                tail <= commit_ptr_next;
+            end else begin
+                // Execution: the AGU fills the store's reserved entry.
+                if (st_valid && !st_resp.exception) begin
+                    ent[st_i] <= '{
+                        state: S_FIN,
+                        dw: dw_of(st_resp.result),
+                        mask: byte_mask(st_resp.result, st_op),
+                        lane: lane(st_resp.result, st_data)
+                    };
+                end
+                // Reservation: entries from the tail.
+                for (int j = 0; j < W; j++) if (j < n_alloc) ent[alloc_i[j]].state <= S_RES;
+                tail <= sb_ptr_add(tail, n_alloc);
+            end
+        end
+    end
 
 endmodule
