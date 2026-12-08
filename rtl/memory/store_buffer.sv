@@ -69,8 +69,9 @@ module store_buffer
     S_COMP    // completed: committed, waiting to write
   } state_t;
 
-  // What the AGU writes into an entry.
+  // One entry. The AGU writes addr, data and op; the reset clears only state.
   typedef struct packed {
+    state_t   state;
     xlen_t    addr;
     xlen_t    data;
     exec_op_t op;
@@ -79,12 +80,11 @@ module store_buffer
   // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist): memory_pkg.
 
   // ---------------------------------------------------------------------------
-  // State. The ent_ prefix marks a per-entry array: ent_x[i] is field x of
-  // store buffer entry i.
+  // State. ent[i] is store buffer entry i; an ent_ array (ent_mask, ent_dw,
+  // ...) is a per-entry view computed from it.
   // ---------------------------------------------------------------------------
   sb_ptr_t head, commit_ptr, tail;
-  state_t  ent_state [N];
-  sb_ent_t ent       [N];
+  sb_ent_t ent [N];
 
   // Per-entry views for the search and the write.
   logic [7:0]      ent_mask [N];
@@ -99,12 +99,14 @@ module store_buffer
   logic            ent_vis  [N];   // finished or completed: visible to loads
   logic [31:0]     ent_dist [N];   // entries after the head
 
-  for (genvar i = 0; i < N; i++) begin : g_view
-    assign ent_mask[i] = byte_mask(ent[i].addr, ent[i].op);
-    assign ent_lane[i] = lane(ent[i].addr, ent[i].data);
-    assign ent_dw[i]   = dw_of(ent[i].addr);
-    assign ent_vis[i]  = ent_state[i] inside {S_FIN, S_COMP};
-    assign ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
+  always_comb begin
+    for (int i = 0; i < N; i++) begin
+      ent_mask[i] = byte_mask(ent[i].addr, ent[i].op);
+      ent_lane[i] = lane(ent[i].addr, ent[i].data);
+      ent_dw[i]   = dw_of(ent[i].addr);
+      ent_vis[i]  = ent[i].state inside {S_FIN, S_COMP};
+      ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
+    end
   end
 
   // Counts and distances are logic [31:0], not int unsigned: int is a 2-state
@@ -200,35 +202,34 @@ module store_buffer
       head       <= '0;
       commit_ptr <= '0;
       tail       <= '0;
-      for (int i = 0; i < N; i++) ent_state[i] <= S_FREE;
+      for (int i = 0; i < N; i++) ent[i].state <= S_FREE;
     end else begin
       // Retire: the head entry was written.
       if (ret_valid) begin
-        ent_state[hd] <= S_FREE;
+        ent[hd].state <= S_FREE;
         head   <= sb_ptr_add(head, 1);
       end
 
       // Commit: finished -> completed.
       for (int i = 0; i < N; i++)
-        if (committing[i]) ent_state[i] <= S_COMP;
+        if (committing[i]) ent[i].state <= S_COMP;
       commit_ptr <= commit_ptr_next;
 
       if (flush) begin
         // Everything not completed goes back to free; the tail returns to
         // the completed boundary, after this cycle's commit.
         for (int i = 0; i < N; i++)
-          if (!committing[i] && ent_state[i] inside {S_RES, S_FIN})
-            ent_state[i] <= S_FREE;
+          if (!committing[i] && ent[i].state inside {S_RES, S_FIN})
+            ent[i].state <= S_FREE;
         tail <= commit_ptr_next;
       end else begin
         // Execution: the AGU fills the store's reserved entry.
         if (st_valid && !st_resp.exception) begin
-          ent_state[st_i] <= S_FIN;
-          ent[st_i]       <= '{addr: st_resp.result, data: st_data, op: st_op};
+          ent[st_i] <= '{state: S_FIN, addr: st_resp.result, data: st_data, op: st_op};
         end
         // Reservation: entries from the tail.
         for (int j = 0; j < W; j++)
-          if (j < n_alloc) ent_state[alloc_i[j]] <= S_RES;
+          if (j < n_alloc) ent[alloc_i[j]].state <= S_RES;
         tail <= sb_ptr_add(tail, n_alloc);
       end
     end

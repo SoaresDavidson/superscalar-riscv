@@ -11,7 +11,8 @@
 // load, next to commit). Valid entries go from head to tail - 1. Loads commit
 // in order, several per cycle.
 //
-// The ent_ prefix marks a per-entry array: ent_x[i] is field x of entry i.
+// ent[i] is load buffer entry i; an ent_ array (ent_viol, ent_wake, ...) is a
+// per-entry view computed from it.
 module load_buffer
     import execute_pkg::*;
     import memory_pkg::*;
@@ -69,14 +70,19 @@ module load_buffer
     // ---------------------------------------------------------------------------
     // State
     // ---------------------------------------------------------------------------
+    // One entry. The reset clears only state and ready.
+    typedef struct packed {
+        state_t   state;
+        logic     ready;            // waiting, and its store has left: reissue it
+        // The load as it executed. Its idx is the entry's own pointer, wrap
+        // bit included, which does not change while the entry is in use: the
+        // reissue hands it back as is.
+        ld_info_t ld;
+        sb_ptr_t  st_blocking_idx;  // store buffer index of the store a waiting load waits for
+    } lb_ent_t;
+
     lb_ptr_t head, tail;
-    state_t ent_state[N];
-    logic ent_ready[N];  // waiting, and its store has left: reissue it
-    // The load as it executed: index, address, op, color, dst_tag, age. The
-    // index is the entry's own pointer, wrap bit included, which does not
-    // change while the entry is in use: the reissue hands it back as is.
-    ld_info_t ent_ld[N];
-    sb_ptr_t ent_st_blocking_idx[N];  // store buffer index of the store a waiting load waits for
+    lb_ent_t ent[N];
 
     // Counts are logic [31:0], not int unsigned: int is a 2-state type with an
     // initial value of 0, which slang passes to Yosys as an init value, and
@@ -114,11 +120,13 @@ module load_buffer
     logic [N-1:0] ent_wake;     // a waiting load whose store leaves now
     logic [N-1:0] ent_reissue;  // ready for reissue
 
-    for (genvar i = 0; i < N; i++) begin : g_view
-        assign ent_viol[i]    = (ent_state[i] == S_FIN) && hits_store(ent_ld[i]);
-        assign ent_wake[i]    = (ent_state[i] == S_WAIT) && ret_valid &&
-                                (ent_st_blocking_idx[i] == ret_idx);
-        assign ent_reissue[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
+    always_comb begin
+        for (int i = 0; i < N; i++) begin
+            ent_viol[i]    = (ent[i].state == S_FIN) && hits_store(ent[i].ld);
+            ent_wake[i]    = (ent[i].state == S_WAIT) && ret_valid &&
+                             (ent[i].st_blocking_idx == ret_idx);
+            ent_reissue[i] = (ent[i].state == S_WAIT) && ent[i].ready;
+        end
     end
 
     logic ex_viol;
@@ -211,7 +219,7 @@ module load_buffer
     always_comb begin
         reissue = '0;
         for (int i = 0; i < N; i++)
-            reissue = reissue | ({$bits(ld_info_t){reissue_win[i]}} & ent_ld[i]);
+            reissue = reissue | ({$bits(ld_info_t){reissue_win[i]}} & ent[i].ld);
     end
 
     assign reissue_valid = |reissue_win && !flush;
@@ -240,46 +248,46 @@ module load_buffer
             head <= '0;
             tail <= '0;
             for (int i = 0; i < N; i++) begin
-                ent_state[i] <= S_FREE;
-                ent_ready[i] <= 1'b0;
+                ent[i].state <= S_FREE;
+                ent[i].ready <= 1'b0;
             end
         end else begin
             // Commit: the oldest loads leave.
-            for (int j = 0; j < W; j++) if (j < n_commit) ent_state[commit_i[j]] <= S_FREE;
+            for (int j = 0; j < W; j++) if (j < n_commit) ent[commit_i[j]].state <= S_FREE;
             head <= head_next;
 
             if (flush) begin
                 // Every load without commit leaves; the tail returns to the head.
                 for (int i = 0; i < N; i++) begin
-                    ent_state[i] <= S_FREE;
-                    ent_ready[i] <= 1'b0;
+                    ent[i].state <= S_FREE;
+                    ent[i].ready <= 1'b0;
                 end
                 tail <= head_next;
             end else begin
                 // Wakeup: the store a load waits for has left.
-                for (int i = 0; i < N; i++) if (ent_wake[i]) ent_ready[i] <= 1'b1;
+                for (int i = 0; i < N; i++) if (ent_wake[i]) ent[i].ready <= 1'b1;
 
                 // Reissue taken: the load is in flight again until it re-executes.
                 if (reissue_valid && reissue_ready)
                     for (int i = 0; i < N; i++)
                     if (reissue_win[i]) begin
-                        ent_state[i] <= S_RES;
-                        ent_ready[i] <= 1'b0;
+                        ent[i].state <= S_RES;
+                        ent[i].ready <= 1'b0;
                     end
 
                 // Execution: finished, or waiting for the store that blocks it.
                 if (ex_valid) begin
-                    ent_state[ex_i]   <= ex_done ? S_FIN : S_WAIT;
-                    ent_ready[ex_i]   <= !ex_done && ex_wake_now;
-                    ent_ld[ex_i]      <= ex.ld;
-                    ent_st_blocking_idx[ex_i] <= ex.fw.idx;
+                    ent[ex_i] <= '{state:           ex_done ? S_FIN : S_WAIT,
+                                   ready:           !ex_done && ex_wake_now,
+                                   ld:              ex.ld,
+                                   st_blocking_idx: ex.fw.idx};
                 end
 
                 // Reservation: entries from the tail.
                 for (int j = 0; j < W; j++)
                 if (j < n_alloc) begin
-                    ent_state[alloc_i[j]] <= S_RES;
-                    ent_ready[alloc_i[j]] <= 1'b0;
+                    ent[alloc_i[j]].state <= S_RES;
+                    ent[alloc_i[j]].ready <= 1'b0;
                 end
                 tail <= lb_ptr_add(tail, n_alloc);
             end
