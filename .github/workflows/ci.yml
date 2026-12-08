@@ -8,10 +8,12 @@ on:
 jobs:
   test:
     runs-on: ubuntu-26.04
+    # Verilator from its official image, not the Ubuntu package: the 26.04
+    # package (5.032) loses a flag set inside the always @(negedge) monitor
+    # of core_tb and backend_tb. The image already has make and g++.
+    container: verilator/verilator:v5.054
     steps:
       - uses: actions/checkout@v4
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y iverilog verilator
       - name: Lint
         run: make lint
       - name: Test

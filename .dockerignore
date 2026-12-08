@@ -2,3 +2,5 @@ build/
 .git/
 superscalar-riscv.wiki/
 docs/
+.claude/
+rtl/*/runs/

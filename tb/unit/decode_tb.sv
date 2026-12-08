@@ -3,6 +3,11 @@
 // the Makefile); cases that need more slots than WIDTH provides are skipped
 // and reported.
 //
+// A skipped case still elaborates: at WIDTH = 1 its out_dep_*[1] reads are
+// out of range in a branch that never runs, and Verilator reports SELRANGE.
+// The warning is off for this file only.
+/* verilator lint_off SELRANGE */
+//
 // ISA under test: RV64I, 52 instructions, NO multiplier (Decisoes-de-Projeto,
 // decisions 1 and 11). Every funct7 = 0000001 encoding -- MUL as much as
 // DIV/REM -- must come out illegal.
@@ -115,13 +120,23 @@ module decode_tb;
 
   // --- expected uop: all fields x (don't care) until set --------------------
 
+  // The fields a case states, one bit per uop_t field. exp_init() clears it;
+  // `SET(f, v) gives e.f the value v and marks f. Only marked fields are
+  // checked, so each case states just the fields it is about. A mask, not x
+  // bits in e: Verilator simulates two states, x reads as 0.
+  typedef struct packed {
+    logic valid, pc, op, use_imm, imm, rs1, rs1_valid, rs2, rs2_valid, rd,
+          has_dest, is_jal, serializing, illegal;
+  } care_t;
+  care_t care;
+
   function automatic uop_t exp_init();
-    exp_init = {$bits(uop_t){1'bx}};
+    care     = '0;
+    exp_init = '0;
   endfunction
 
-  // A field is checked only when the expected value carries no x bit, so each
-  // case states just the fields it is about.
-  `define CARE(f)  ((^{e.f}) !== 1'bx)
+  `define SET(f, v) begin e.f = (v); care.f = 1'b1; end
+  `define CARE(f)  (care.f)
   `define CHK(f)                                                              \
     if (`CARE(f)) begin                                                        \
       checks++;                                                                \
@@ -250,12 +265,12 @@ module decode_tb;
   task automatic illegal(string nm, logic [31:0] inst);
     uop_t e;
     e           = exp_init();
-    e.valid     = 1'b1;
-    e.illegal   = 1'b1;
-    e.op        = OP_NONE;
-    e.has_dest  = 1'b0;
-    e.rs1_valid = 1'b0;
-    e.rs2_valid = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b1)
+    `SET(op, OP_NONE)
+    `SET(has_dest, 1'b0)
+    `SET(rs1_valid, 1'b0)
+    `SET(rs2_valid, 1'b0)
     one(nm, inst, e);
   endtask
 
@@ -312,15 +327,15 @@ module decode_tb;
                         exec_op_t op, bit w);
     uop_t e;
     e             = exp_init();
-    e.valid       = 1'b1;
-    e.illegal     = 1'b0;
-    e.op          = op;
-    e.use_imm     = 1'b0;
-    e.rs1         = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2         = 5'd2;  e.rs2_valid = 1'b1;
-    e.rd          = 5'd3;  e.has_dest  = 1'b1;
-    e.is_jal      = 1'b0;
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b0)
+    `SET(op, op)
+    `SET(use_imm, 1'b0)
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2, 5'd2)  `SET(rs2_valid, 1'b1)
+    `SET(rd, 5'd3)  `SET(has_dest, 1'b1)
+    `SET(is_jal, 1'b0)
+    `SET(serializing, 1'b0)
     covered++;
     one(nm, enc_r(f7, 5'd2, 5'd1, f3, 5'd3, w ? OP_OP32 : OP_OP), e);
   endtask
@@ -329,16 +344,16 @@ module decode_tb;
                         exec_op_t op, bit w);
     uop_t e;
     e             = exp_init();
-    e.valid       = 1'b1;
-    e.illegal     = 1'b0;
-    e.op          = op;
-    e.use_imm     = 1'b1;
-    e.imm         = {{52{imm[11]}}, imm};
-    e.rs1         = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2_valid   = 1'b0;
-    e.rd          = 5'd3;  e.has_dest  = 1'b1;
-    e.is_jal      = 1'b0;
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b0)
+    `SET(op, op)
+    `SET(use_imm, 1'b1)
+    `SET(imm, {{52{imm[11]}}, imm})
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2_valid, 1'b0)
+    `SET(rd, 5'd3)  `SET(has_dest, 1'b1)
+    `SET(is_jal, 1'b0)
+    `SET(serializing, 1'b0)
     covered++;
     one(nm, enc_i(imm, 5'd1, f3, 5'd3, w ? OP_OPIMM32 : OP_OPIMM), e);
   endtask
@@ -349,15 +364,15 @@ module decode_tb;
                          exec_op_t op, bit w, int shamt);
     uop_t e;
     e             = exp_init();
-    e.valid       = 1'b1;
-    e.illegal     = 1'b0;
-    e.op          = op;
-    e.use_imm     = 1'b1;
-    e.imm         = 64'(shamt);
-    e.rs1         = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2_valid   = 1'b0;
-    e.rd          = 5'd3;  e.has_dest  = 1'b1;
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b0)
+    `SET(op, op)
+    `SET(use_imm, 1'b1)
+    `SET(imm, 64'(shamt))
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2_valid, 1'b0)
+    `SET(rd, 5'd3)  `SET(has_dest, 1'b1)
+    `SET(serializing, 1'b0)
     covered++;
     one(nm, enc_i(immfield, 5'd1, f3, 5'd3, w ? OP_OPIMM32 : OP_OPIMM), e);
   endtask
@@ -365,15 +380,15 @@ module decode_tb;
   task automatic ld(string nm, logic [2:0] f3, exec_op_t op);
     uop_t e;
     e              = exp_init();
-    e.valid        = 1'b1;
-    e.illegal      = 1'b0;
-    e.op           = op;
-    e.use_imm      = 1'b1;
-    e.imm          = 64'd16;
-    e.rs1          = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2_valid    = 1'b0;
-    e.rd           = 5'd3;  e.has_dest  = 1'b1;
-    e.serializing  = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b0)
+    `SET(op, op)
+    `SET(use_imm, 1'b1)
+    `SET(imm, 64'd16)
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2_valid, 1'b0)
+    `SET(rd, 5'd3)  `SET(has_dest, 1'b1)
+    `SET(serializing, 1'b0)
     covered++;
     one(nm, enc_i(12'd16, 5'd1, f3, 5'd3, OP_LOAD), e);
   endtask
@@ -381,14 +396,14 @@ module decode_tb;
   task automatic st(string nm, logic [2:0] f3, exec_op_t op);
     uop_t e;
     e             = exp_init();
-    e.valid       = 1'b1;
-    e.illegal     = 1'b0;
-    e.op          = op;
-    e.imm         = 64'd16;
-    e.rs1         = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2         = 5'd2;  e.rs2_valid = 1'b1;
-    e.has_dest    = 1'b0;      // S format never writes (section 6)
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b0)
+    `SET(op, op)
+    `SET(imm, 64'd16)
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2, 5'd2)  `SET(rs2_valid, 1'b1)
+    `SET(has_dest, 1'b0)      // S format never writes (section 6)
+    `SET(serializing, 1'b0)
     covered++;
     one(nm, enc_s(12'd16, 5'd2, 5'd1, f3, OP_STORE), e);
   endtask
@@ -396,14 +411,14 @@ module decode_tb;
   task automatic br(string nm, logic [2:0] f3, exec_op_t op);
     uop_t e;
     e             = exp_init();
-    e.valid       = 1'b1;
-    e.illegal     = 1'b0;
-    e.op          = op;
-    e.imm         = 64'd32;
-    e.rs1         = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2         = 5'd2;  e.rs2_valid = 1'b1;
-    e.has_dest    = 1'b0;      // B format never writes (section 6)
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)
+    `SET(illegal, 1'b0)
+    `SET(op, op)
+    `SET(imm, 64'd32)
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2, 5'd2)  `SET(rs2_valid, 1'b1)
+    `SET(has_dest, 1'b0)      // B format never writes (section 6)
+    `SET(serializing, 1'b0)
     covered++;
     one(nm, enc_b(13'd32, 5'd2, 5'd1, f3, OP_BRANCH), e);
   endtask
@@ -420,18 +435,18 @@ module decode_tb;
     // LUI: the result IS the immediate, so the op says so -- there is no
     // separate "operand A selects zero" field any more.
     e = exp_init();
-    e.valid     = 1'b1;  e.illegal   = 1'b0;
-    e.op        = ALU_LUI;
-    e.use_imm   = 1'b1;
-    e.imm       = 64'h0000_0000_1234_5000;
-    e.rs1_valid = 1'b0;  e.rs2_valid = 1'b0;
-    e.rd        = 5'd3;  e.has_dest  = 1'b1;
-    e.is_jal    = 1'b0;  e.serializing = 1'b0;
+    `SET(valid, 1'b1)  `SET(illegal, 1'b0)
+    `SET(op, ALU_LUI)
+    `SET(use_imm, 1'b1)
+    `SET(imm, 64'h0000_0000_1234_5000)
+    `SET(rs1_valid, 1'b0)  `SET(rs2_valid, 1'b0)
+    `SET(rd, 5'd3)  `SET(has_dest, 1'b1)
+    `SET(is_jal, 1'b0)  `SET(serializing, 1'b0)
     covered++;
     one("LUI", enc_u(20'h12345, 5'd3, OP_LUI), e);
 
-    e.op   = ALU_AUIPC;                  // result = pc + imm
-    e.imm  = 64'h0000_0000_0000_1000;
+    `SET(op, ALU_AUIPC)                  // result = pc + imm
+    `SET(imm, 64'h0000_0000_0000_1000)
     covered++;
     one("AUIPC", enc_u(20'h00001, 5'd3, OP_AUIPC), e);
 
@@ -439,26 +454,26 @@ module decode_tb;
     // the link value pc + 4, which is what ALU_PC4 means. imm stays imm_j
     // because it is what the redirect was computed from.
     e = exp_init();
-    e.valid     = 1'b1;  e.illegal   = 1'b0;
-    e.op        = ALU_PC4;
-    e.imm       = 64'd2048;
-    e.is_jal    = 1'b1;
-    e.rs1_valid = 1'b0;  e.rs2_valid = 1'b0;
-    e.rd        = 5'd1;  e.has_dest  = 1'b1;
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)  `SET(illegal, 1'b0)
+    `SET(op, ALU_PC4)
+    `SET(imm, 64'd2048)
+    `SET(is_jal, 1'b1)
+    `SET(rs1_valid, 1'b0)  `SET(rs2_valid, 1'b0)
+    `SET(rd, 5'd1)  `SET(has_dest, 1'b1)
+    `SET(serializing, 1'b0)
     covered++;
     one("JAL", enc_j(21'd2048, 5'd1, OP_JAL), e);
 
     e = exp_init();
-    e.valid     = 1'b1;  e.illegal   = 1'b0;
-    e.op        = BR_JALR;
-    e.use_imm   = 1'b1;
-    e.imm       = 64'd8;
-    e.is_jal    = 1'b0;                  // JALR is resolved in Execute
-    e.rs1       = 5'd1;  e.rs1_valid = 1'b1;
-    e.rs2_valid = 1'b0;
-    e.rd        = 5'd1;  e.has_dest  = 1'b1;
-    e.serializing = 1'b0;
+    `SET(valid, 1'b1)  `SET(illegal, 1'b0)
+    `SET(op, BR_JALR)
+    `SET(use_imm, 1'b1)
+    `SET(imm, 64'd8)
+    `SET(is_jal, 1'b0)                  // JALR is resolved in Execute
+    `SET(rs1, 5'd1)  `SET(rs1_valid, 1'b1)
+    `SET(rs2_valid, 1'b0)
+    `SET(rd, 5'd1)  `SET(has_dest, 1'b1)
+    `SET(serializing, 1'b0)
     covered++;
     one("JALR", enc_i(12'd8, 5'd1, 3'b000, 5'd1, OP_JALR), e);
 
@@ -527,13 +542,13 @@ module decode_tb;
     // FENCE's serializing is 1 as the conservative reading while decision 9
     // (nop or store-queue drain) is open -- draining is never wrong.
     e = exp_init();
-    e.valid     = 1'b1;  e.illegal = 1'b0;
-    e.op        = OP_NONE;
-    e.rs1_valid = 1'b0;  e.rs2_valid = 1'b0;  e.has_dest = 1'b0;
+    `SET(valid, 1'b1)  `SET(illegal, 1'b0)
+    `SET(op, OP_NONE)
+    `SET(rs1_valid, 1'b0)  `SET(rs2_valid, 1'b0)  `SET(has_dest, 1'b0)
     covered++;
     one("FENCE", 32'h0ff0000f, e);
 
-    e.serializing = 1'b1;                 // decision 10
+    `SET(serializing, 1'b1)                 // decision 10
     covered++;
     one("ECALL", 32'h0000_0073, e);
     covered++;
@@ -549,9 +564,9 @@ module decode_tb;
   task automatic case02_imm_i();
     uop_t e;
     e = exp_init();
-    e.valid = 1'b1;  e.imm = 64'd2047;
+    `SET(valid, 1'b1)  `SET(imm, 64'd2047)
     one("imm_i = +2047", enc_i(12'h7FF, 5'd1, 3'b000, 5'd3, OP_OPIMM), e);
-    e.imm = 64'hFFFF_FFFF_FFFF_F800;      // -2048, sign-extended to bit 63
+    `SET(imm, 64'hFFFF_FFFF_FFFF_F800)      // -2048, sign-extended to bit 63
     one("imm_i = -2048", enc_i(12'h800, 5'd1, 3'b000, 5'd3, OP_OPIMM), e);
   endtask
 
@@ -562,24 +577,24 @@ module decode_tb;
     uop_t e, a;
     // B: 13-bit signed, even. Range -4096 .. +4094.
     e = exp_init();
-    e.valid = 1'b1;  e.imm = 64'd4094;
+    `SET(valid, 1'b1)  `SET(imm, 64'd4094)
     one("imm_b = +4094", enc_b(13'd4094, 5'd2, 5'd1, 3'b000, OP_BRANCH), e);
     a = out_uop[0];
     check_bit("imm_b[0] (bit 0 is implicit, never encoded)", a.imm[0], 1'b0);
 
-    e.imm = 64'hFFFF_FFFF_FFFF_F000;      // -4096
+    `SET(imm, 64'hFFFF_FFFF_FFFF_F000)      // -4096
     one("imm_b = -4096", enc_b(13'h1000, 5'd2, 5'd1, 3'b000, OP_BRANCH), e);
     a = out_uop[0];
     check_bit("imm_b[0]", a.imm[0], 1'b0);
 
     // J: 21-bit signed, even. Range -1048576 .. +1048574.
     e = exp_init();
-    e.valid = 1'b1;  e.imm = 64'd1048574;
+    `SET(valid, 1'b1)  `SET(imm, 64'd1048574)
     one("imm_j = +1048574", enc_j(21'd1048574, 5'd1, OP_JAL), e);
     a = out_uop[0];
     check_bit("imm_j[0]", a.imm[0], 1'b0);
 
-    e.imm = 64'hFFFF_FFFF_FFF0_0000;      // -1048576
+    `SET(imm, 64'hFFFF_FFFF_FFF0_0000)      // -1048576
     one("imm_j = -1048576", enc_j(21'h100000, 5'd1, OP_JAL), e);
     a = out_uop[0];
     check_bit("imm_j[0]", a.imm[0], 1'b0);
@@ -590,7 +605,7 @@ module decode_tb;
     uop_t e;
     // In RV64 LUI/AUIPC sign-extend the 32-bit immediate: NOT zero-extension.
     e = exp_init();
-    e.valid = 1'b1;  e.imm = 64'hFFFF_FFFF_8000_0000;
+    `SET(valid, 1'b1)  `SET(imm, 64'hFFFF_FFFF_8000_0000)
     one("imm_u sign-extended (inst[31] = 1)", enc_u(20'h80000, 5'd3, OP_LUI), e);
   endtask
 
@@ -676,8 +691,8 @@ module decode_tb;
   task automatic case12_serializing();
     uop_t e;
     e = exp_init();
-    e.valid = 1'b1;  e.illegal = 1'b0;
-    e.op = OP_NONE;  e.serializing = 1'b1;
+    `SET(valid, 1'b1)  `SET(illegal, 1'b0)
+    `SET(op, OP_NONE)  `SET(serializing, 1'b1)
     one("ECALL serializing",  32'h0000_0073, e);
     one("EBREAK serializing", 32'h0010_0073, e);
     // CSR accesses, decision 10. Only op and serializing are asserted: which
@@ -787,11 +802,11 @@ module decode_tb;
       chk_no_deps();
       check_bit("any rd dependency", |out_dep_rd, 1'b0);
       // has_dest lowered on both writers
-      e = exp_init();  e.has_dest = 1'b0;  e.rd = 5'd0;
+      e = exp_init();  `SET(has_dest, 1'b0)  `SET(rd, 5'd0)
       check_uop(0, e);
       check_uop(1, e);
       // and the source is lowered too, since x0 is already a known zero
-      e = exp_init();  e.rs1_valid = 1'b0;
+      e = exp_init();  `SET(rs1_valid, 1'b0)
       check_uop(2, e);
     end
   endtask
@@ -862,14 +877,14 @@ module decode_tb;
     send_bundle(~WIDTH'(0));
     for (int i = 0; i < WIDTH; i++) begin
       e          = exp_init();
-      e.valid    = 1'b1;
-      e.illegal  = 1'b0;
-      e.op       = ALU_ADD;
-      e.use_imm  = 1'b1;
-      e.imm      = 64'(i) + 64'd1;
-      e.rd       = 5'(i + 10);
-      e.has_dest = 1'b1;
-      e.pc       = 64'h1000 + 64'(4 * i);
+      `SET(valid, 1'b1)
+      `SET(illegal, 1'b0)
+      `SET(op, ALU_ADD)
+      `SET(use_imm, 1'b1)
+      `SET(imm, 64'(i) + 64'd1)
+      `SET(rd, 5'(i + 10))
+      `SET(has_dest, 1'b1)
+      `SET(pc, 64'h1000 + 64'(4 * i))
       check_uop(i, e);
     end
   endtask
@@ -880,10 +895,10 @@ module decode_tb;
     bundle_of_nops();
     b_inst[0] = enc_i(12'd7, 5'd1, 3'b000, 5'd3, OP_OPIMM);
     send_bundle(WIDTH'(1));
-    e = exp_init();  e.valid = 1'b1;
+    e = exp_init();  `SET(valid, 1'b1)
     check_uop(0, e);
     for (int i = 1; i < WIDTH; i++) begin
-      e = exp_init();  e.valid = 1'b0;   // invalid slots carry uop.valid = 0
+      e = exp_init();  `SET(valid, 1'b0)   // invalid slots carry uop.valid = 0
       check_uop(i, e);
     end
 
@@ -893,11 +908,11 @@ module decode_tb;
       cur = "case 22: partial bundle, slots 0 and 1 valid";
       b_inst[1] = enc_i(12'd8, 5'd1, 3'b000, 5'd4, OP_OPIMM);
       send_bundle(WIDTH'(3));
-      e = exp_init();  e.valid = 1'b1;
+      e = exp_init();  `SET(valid, 1'b1)
       check_uop(0, e);
       check_uop(1, e);
       for (int i = 2; i < WIDTH; i++) begin
-        e = exp_init();  e.valid = 1'b0;
+        e = exp_init();  `SET(valid, 1'b0)
         check_uop(i, e);
       end
     end
@@ -984,7 +999,7 @@ module decode_tb;
                        redirect_pc, 64'h1000 + 64'd16));
       check_vec("out_slot_kill", out_slot_kill, ~WIDTH'(1));
       // a killed slot reaches Rename invalid, so it allocates nothing
-      e = exp_init();  e.valid = 1'b0;
+      e = exp_init();  `SET(valid, 1'b0)
       check_uop(1, e);
       // and it is nobody's producer: slot 1 writes x3, slot 2 reads x1
       check_bit("killed slot produces nothing", |out_dep_rd, 1'b0);

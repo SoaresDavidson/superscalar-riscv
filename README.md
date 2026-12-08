@@ -17,9 +17,13 @@ fica na [wiki](superscalar-riscv.wiki/Home.md) e as decisões de projeto em
 
 ## Requisitos
 
-- [Icarus Verilog](https://steveicarus.github.io/iverilog/) (`iverilog`, `vvp`)
+- [Verilator](https://www.veripool.org/verilator/) 5.054, para `make test` e
+  `make lint`. O CI e o `Dockerfile` usam a imagem oficial
+  `verilator/verilator:v5.054`. O pacote do Ubuntu 26.04 (5.032) simula errado
+  o monitor do `core_tb` e do `backend_tb`.
+- um compilador C++ (`g++`): o Verilator gera C++ e compila um binário por
+  testbench
 - GNU Make
-- [Verilator](https://www.veripool.org/verilator/), apenas para `make lint`
 
 ## Compilando e testando com o Makefile
 
@@ -37,7 +41,7 @@ na wiki.
 | `make register_rename` | Atalho: o nome do teste também é um alvo |
 | `make test-sram` | Roda o `data_mem_tb` sobre as macros SRAM do sky130 (modelo da macro em `rtl/memory/sky130/`) |
 | `make lint` | Verifica todo o RTL com o Verilator |
-| `make clean` | Apaga a pasta `build/` com os simuladores gerados |
+| `make clean` | Apaga a pasta `build/` com os binários de simulação gerados |
 
 Um teste que passa imprime `PASS`. Se algum falhar, o `make` para, imprime
 `<teste> (<parâmetros>) FAIL` e termina com código de saída diferente de zero.
@@ -53,13 +57,20 @@ O Makefile descobre os testes pelos nomes dos arquivos, sem lista manual:
 - o testbench imprime `PASS` no final e chama `$fatal` quando uma verificação
   falha.
 
+O Verilator simula com dois estados: não existe `x`, e um registrador sem
+reset começa em 0. Um teste não pode usar `x` como "não importa" nem esperar
+`x` numa comparação com `===`. Mude as entradas do DUT longe da borda do
+clock (depois de um `#1` ou na borda de descida): uma entrada que muda no
+mesmo instante da borda de subida é uma corrida, e o resultado depende do
+simulador.
+
 Exemplo: criar `tb/unit/rob_tb.sv` com `module rob_tb;` já faz
 `make test T=rob` funcionar.
 
 ### Docker
 
 Para não instalar as ferramentas na máquina, use a imagem do `Dockerfile`, que
-traz Icarus Verilog, Verilator e make. Construa uma vez:
+é a mesma do CI (Verilator 5.054, g++ e make). Construa uma vez:
 
 ```sh
 docker build -t superscalar-riscv .

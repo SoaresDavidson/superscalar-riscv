@@ -15,7 +15,11 @@ module PRFRenameBundle_tb;
     localparam int ROB_N = 16;
 
     logic clk = 0;
-    always #5 clk = ~clk;
+    // Between two step() calls the tasks below advance time in #1 steps (a
+    // dozen or more, with several peeks). The clock period must exceed that,
+    // or an edge lands among them: an input driven at the same instant as the
+    // edge is a race, and each simulator resolves it its own way.
+    always #50 clk = ~clk;
 
     // Portas do DUT
     logic reset = 1, flush = 0;
