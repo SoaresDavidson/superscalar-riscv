@@ -5,12 +5,13 @@ Liga todos os blocos que já existem, o Memory inclusive (`store_buffer`,
 memórias de instruções e de dados. Um testbench faz o papel delas.
 
 ```
-fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu
+fetch -> PipeFifo -> decode -> dispatch -> PRFRename -> rs_int -> alu R (src1, src2)
+                                                     -> rs_int -> alu I (src1, imm)
                                                      -> rs_int -> branch_unit -> redirect ao ROB
                                                      -> rs_mem -> agu -> store_buffer, load_buffer
                                                                       -> load_pipe -> (porta da memória de dados)
                                         -> retire_team (ROB) -> commit -> PRFRename, store_buffer, load_buffer
-alu / branch_unit / agu / load_pipe -> completion -> PRFRename, RS, ROB
+alu R / alu I / branch_unit / agu / load_pipe -> completion -> PRFRename, RS, ROB
 ```
 
 A memória de dados fica fora, como a de instruções: na síntese entra no lugar
@@ -28,8 +29,15 @@ Tipos: `rtl/execute/execute_pkg.sv` e `rtl/dispatch/dispatch_pkg.sv`.
 | `FQ_DEPTH` | 4 | bundles no `PipeFifo` entre Fetch e Decode |
 | `DEEP2` | 0 | variante do `retire_team` |
 
-Contagens internas fixas: 3 barramentos de write-back, 6 portas de leitura do
-PRF (0-1 ALU, 2-3 Branch Unit, 4-5 AGU) e 4 portas de resposta do ROB.
+Contagens internas fixas: 4 barramentos de write-back, 7 portas de leitura do
+PRF (0-1 ALU R, 2-3 Branch Unit, 4-5 AGU, 6 ALU I) e 5 portas de resposta do
+ROB. Tabela de ligação em `rtl/issue/README.md`.
+
+As duas ALUs inteiras (decisão 18) são a mesma `alu` com `IMM_ONLY` diferente:
+`u_alu_r` lê `src1` e `src2`, `u_alu_i` lê só `src1` e toma o segundo operando
+do `imm`, então duas instruções inteiras executam no mesmo ciclo. A `rs_int`
+escolhe o pipeline com `alu_pipe_of(op, use_imm)` e tem um seletor para cada.
+Medido no `core_tb`: 238 para 196 ciclos com memória de 1 ciclo.
 
 ## Portas
 

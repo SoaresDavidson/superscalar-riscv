@@ -1,6 +1,6 @@
 # Completion
 
-Recebe as respostas das quatro fontes de resultado (ALU, Branch Unit, AGU e
+Recebe as respostas das cinco fontes de resultado (ALU R, ALU I, Branch Unit, AGU e
 dado do load vindo do Memory) e, no mesmo ciclo, faz duas coisas: escreve os
 resultados que têm destino no banco físico, anunciando a tag às estações de
 reserva (3 barramentos de write-back), e avisa o ROB das instruções que
@@ -18,12 +18,13 @@ Retirement ele chama de *complete*. Por isso o "completion buffer" do livro
 
 | Vizinho | Entrega à Completion | Recebe da Completion |
 |---|---|---|
-| ALU | `alu_resp_valid`, `alu_resp` | `alu_resp_ready` |
+| ALU R | `alu_r_resp_valid`, `alu_r_resp` | `alu_r_resp_ready` |
+| ALU I | `alu_i_resp_valid`, `alu_i_resp` | `alu_i_resp_ready` |
 | Branch Unit | `br_resp_valid`, `br_resp` | `br_resp_ready` |
 | AGU | `agu_resp_valid`, `agu_resp`; `agu_is_load` (saída `resp_is_load` da `agu`, item 1) | `agu_resp_ready` |
 | Memory (dado do load) | `lsu_resp_valid`, `lsu_resp` | `lsu_resp_ready` |
-| Rename (`PRFRename`, com `WB_N = 3`) | — | `wb_valid`, `wb_tag`, `wb_data` |
-| RS INT e RS MEM (com `WB_N = 3`) | — | `wb_valid`, `wb_tag` |
+| Rename (`PRFRename`, com `WB_N = 4`) | — | `wb_valid`, `wb_tag`, `wb_data` |
+| RS INT e RS MEM (com `WB_N = 4`) | — | `wb_valid`, `wb_tag` |
 | ROB (`retire_team`) | `flush` | `rob_resp_valid`, `rob_resp` (entradas `resp_valid`, `resp`) |
 
 A Completion não compara tags (é o wakeup das RS), não guarda o estado das
@@ -37,8 +38,8 @@ Não tem parâmetros. As duas contagens são fixas e aparecem como `localparam`:
 
 | Constante | Valor | Observação |
 |---|---|---|
-| `WB_N` | 3 | quem **escreve registrador**: ALU, Branch Unit, load; o `PRFRename` e as RS precisam ser instanciados com o mesmo valor |
-| `ROB_N` | 4 | quem **termina instrução**: ALU, Branch Unit, AGU, load; o `retire_team` exige 4 (`ERROR_WB_N_MUST_BE_4`) |
+| `WB_N` | 4 | quem **escreve registrador**: ALU R, Branch Unit, load, ALU I; o `PRFRename` e as RS precisam ser instanciados com o mesmo valor |
+| `ROB_N` | 5 | quem **termina instrução**: ALU R, Branch Unit, AGU, load, ALU I; o `retire_team` exige 5 (`ERROR_WB_N_MUST_BE_5`) |
 
 `XLEN`, `TAG_W` e `AGE_W` vêm do `execute_pkg`.
 
@@ -48,7 +49,8 @@ Não tem parâmetros. As duas contagens são fixas e aparecem como `localparam`:
 |---|---|---|---|
 | `clk`, `reset` | entrada | 1 | não usadas: o bloco é combinacional (mesma convenção do `dispatch`) |
 | `flush` | entrada | 1 | saída `flush` do ROB; com 1, nenhuma resposta deste ciclo produz efeito |
-| `alu_resp_valid`, `alu_resp_ready`, `alu_resp` | entrada, saída, entrada | 1, 1, `fu_resp_t` | resposta da ALU |
+| `alu_r_resp_valid`, `alu_r_resp_ready`, `alu_r_resp` | entrada, saída, entrada | 1, 1, `fu_resp_t` | resposta da ALU do tipo R |
+| `alu_i_resp_valid`, `alu_i_resp_ready`, `alu_i_resp` | entrada, saída, entrada | 1, 1, `fu_resp_t` | resposta da ALU do tipo I |
 | `br_resp_valid`, `br_resp_ready`, `br_resp` | entrada, saída, entrada | 1, 1, `fu_resp_t` | resposta da Branch Unit |
 | `agu_resp_valid`, `agu_resp_ready`, `agu_resp` | entrada, saída, entrada | 1, 1, `fu_resp_t` | resposta da AGU |
 | `agu_is_load` | entrada | 1 | a resposta da AGU é de um load; vale com `agu_resp_valid` |
@@ -65,20 +67,31 @@ A mesma tabela do `rtl/issue/README.md`:
 
 | Origem | Barramento de write-back (RS e `PRFRename`) | Porta do ROB |
 |---|---|---|
-| ALU | 0 | 0 |
+| ALU R | 0 | 0 |
 | Branch Unit | 1 (link do `jalr`) | 1 |
 | AGU | — (o resultado é um endereço) | 2, **só stores e exceções** |
 | Load (Memory) | 2 | 3 |
+| ALU I | 3 | 4 |
+
+As duas ALUs inteiras (decisão 18) entraram com a ALU I **no fim** das duas
+listas, para não mover os índices que já existiam: as portas 1, 2 e 3 do ROB
+são amarradas ao papel dentro do `retire_team` (a do redirect e as de
+exceção), e a 4 é de conclusão simples, como a 0. **Não há árbitro entre as
+duas ALUs**, diferente das duas AGUs: a AGU só responde por store ou exceção,
+enquanto uma ALU de 1 ciclo tem resultado todo ciclo, e compartilhar
+barramento ou porta limitaria as duas a uma conclusão por ciclo — justamente o
+gargalo que a decisão 18 remove.
 
 ## Regras
 
 ```
 wb_valid[p]       = src_valid && !flush && wr_en && dst_tag != 0 && !exception
-                    (p = 0 ALU, 1 Branch Unit, 2 load)
-rob_resp_valid[0] = !flush && alu_resp_valid
+                    (p = 0 ALU R, 1 Branch Unit, 2 load, 3 ALU I)
+rob_resp_valid[0] = !flush && alu_r_resp_valid
 rob_resp_valid[1] = !flush && br_resp_valid
 rob_resp_valid[2] = !flush && agu_resp_valid && (!agu_is_load || exception)
 rob_resp_valid[3] = !flush && lsu_resp_valid
+rob_resp_valid[4] = !flush && alu_i_resp_valid
 *_resp_ready      = 1
 ```
 
@@ -159,7 +172,7 @@ comparam com os vetores esperados escritos à mão (quais barramentos e quais
 portas do ROB ligam); o caso R compara com as regras.
 
 - **T1:** Sem respostas, com e sem reset: nenhuma saída válida; todos os `*_resp_ready` em 1.
-- **T2:** ALU com destino: barramento 0 e porta 0.
+- **T2:** ALU R com destino: barramento 0 e porta 0.
 - **T3:** Branch Unit: `jalr` no barramento 1 e porta 1; desvio condicional só na porta 1.
 - **T4:** AGU com store: só a porta 2, nunca write-back.
 - **T5:** AGU com load sem exceção, inclusive load para `x0`: nada sai.
@@ -168,11 +181,16 @@ portas do ROB ligam); o caso R compara com as regras.
 - **T8:** Dado do load: barramento 2 e porta 3.
 - **T9:** Exceção com `wr_en = 1`: só a porta do ROB, sem write-back.
 - **T10:** `wr_en = 1` com tag 0 em cada fonte que escreve: só as portas do ROB.
-- **T11:** As quatro fontes no mesmo ciclo, com conteúdos distintos (pega troca de barramentos ou portas); de novo com a AGU num load.
+- **T11:** As quatro fontes antigas no mesmo ciclo, com conteúdos distintos (pega troca de barramentos ou portas); de novo com a AGU num load.
 - **T12:** Sem `valid`, com conteúdo que escreveria e com conteúdo `X`: nada sai.
-- **T13:** Flush com as quatro fontes válidas: nada sai; todos prontos.
+- **T13:** Flush com as quatro fontes antigas válidas: nada sai; todos prontos.
 - **T14:** Reuso de tag no ciclo seguinte ao flush: as mesmas tags, com dados novos, são escritas.
 - **T15:** Valores-limite: bit 63, metade de cima, maior tag, `age` 0 e máximo, todas as causas.
+- **T16:** ALU I sozinha: barramento 3 e porta 4.
+- **T17:** As duas ALUs no mesmo ciclo, com conteúdos distintos: os dois barramentos e as duas portas ligam juntos. É o ponto da decisão 18.
+- **T18:** As cinco fontes no mesmo ciclo, todas com conteúdos distintos.
+- **T19:** A ALU I segue as mesmas regras: tag 0 e exceção avisam o ROB mas não escrevem registrador.
+- **T20:** Flush mata as duas ALUs.
 - **R:** 3000 ciclos aleatórios, com flush aleatório, contra as regras.
 
 Integração: o `tb/integration/backend_tb.sv` (PR #22) liga os barramentos e

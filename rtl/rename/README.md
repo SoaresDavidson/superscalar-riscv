@@ -110,11 +110,16 @@ writebacks das instruções descartadas, pois uma tag pode ser reutilizada.
 
 - Como o valor retirado chega à verificação final (decisão 13): uma porta de
   leitura `commit_tag -> commit_data` no rename ou outro caminho. Não decidido.
-- Quantas portas de leitura são necessárias (Home da wiki: "Quantas portas de
-  leitura?"). O padrão `READ_N = 6` corresponde a duas fontes por slot com
-  `W = 3`. O dispatch não lê valores; quem consome as portas é o issue.
+- Quantas portas de leitura são necessárias: **resolvido** pela decisão 18 da
+  wiki, `READ_N = 7`, uma por fonte que uma porta de FU pode pedir num ciclo
+  (0-1 ALU R, 2-3 Branch Unit, 4-5 AGU, 6 ALU I, que lê só `src1`). Não são
+  duas por slot do bundle. O padrão do módulo continua 6, então o `core`
+  precisa passar 7. O dispatch não lê valores; quem consome as portas é o
+  issue.
 - O número de portas de writeback (`WB_N`) depende das unidades funcionais
-  (página Execute da wiki). O padrão do módulo é `WB_N = 1`.
+  (página Execute da wiki): **resolvido**, `WB_N = 4` (as duas ALUs, a Branch
+  Unit e o retorno do load; a AGU não escreve). O padrão do módulo é
+  `WB_N = 1`, então o valor tem de ser passado na instanciação.
 - `RRF` e `ROBRename` ainda são de uma instrução por ciclo.
 
 ### Bundle de largura `W` (`PRFRename`)

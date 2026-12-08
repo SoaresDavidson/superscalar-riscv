@@ -4,7 +4,17 @@
 // DUT samples on the rising edge. A monitor checks every output handshake
 // (resp_valid && resp_ready) against a FIFO of expected results, so a result
 // that is lost, duplicated, reordered or wrong fails the test.
-module alu_tb;
+//
+// Runs over both integer pipelines (decision 18), one per IMM_ONLY value:
+//   - IMM_ONLY = 0, the R pipeline: B is src2, or imm when use_imm says so.
+//   - IMM_ONLY = 1, the I pipeline: B is always imm.
+// Every case is written in terms of a semantic second operand; `send` puts it
+// where the pipeline under test reads it from, and POISONS the fields that
+// pipeline must ignore (src2 and use_imm on the I pipeline), so an ALU that
+// still looks at them fails here.
+module alu_tb #(
+  parameter bit IMM_ONLY = 1'b0
+);
   import execute_pkg::*;
 
   // ---------------------------------------------------------------------
@@ -21,7 +31,7 @@ module alu_tb;
   logic     resp_ready;
   fu_resp_t resp;
 
-  alu dut (
+  alu #(.IMM_ONLY(IMM_ONLY)) dut (
     .clk        (clk),
     .reset      (reset),
     .flush      (flush),
@@ -100,9 +110,18 @@ module alu_tb;
     req             = '0;
     req.op          = op;
     req.src1        = a;
-    req.src2        = b;
-    req.imm         = imm;
-    req.use_imm     = use_imm;
+    // The semantic second operand is `use_imm ? imm : b`. The R pipeline
+    // reads it from src2/imm as given; the I pipeline reads imm and nothing
+    // else, so it goes there and src2/use_imm are poisoned.
+    if (IMM_ONLY) begin
+      req.src2    = ~b;
+      req.imm     = use_imm ? imm : b;
+      req.use_imm = ~use_imm;
+    end else begin
+      req.src2    = b;
+      req.imm     = imm;
+      req.use_imm = use_imm;
+    end
     req.pc          = pc;
     req.dst_tag          = rd;
     req.wr_en       = wr_en;
@@ -215,7 +234,7 @@ module alu_tb;
       14:      return ALU_SLLW;
       15:      return ALU_SRLW;
       16:      return ALU_SRAW;
-      default: return ALU_PC4;
+      default: return ALU_PC4;   // 17
     endcase
   endfunction
 
@@ -271,6 +290,14 @@ module alu_tb;
     send(ALU_PC4,   64'd0,   64'd0,   64'd0,  64'h1000, 1'b0, 7'd5, 1'b1, 64'h1004);  // JAL link
     send(ALU_AUIPC, 64'd123, 64'd456, 64'h20, 64'h1000, 1'b1, 7'd5, 1'b1, 64'h1020);
 
+    // I pipeline only: B is imm even when the request says otherwise. `send`
+    // poisons use_imm to 0 and src2 to ~b here, so an ALU that still honoured
+    // use_imm would pick the garbage src2 and these would fail.
+    if (IMM_ONLY) begin
+      send(ALU_ADD, 64'd10, 64'd999, 64'd5, '0, 1'b1, 7'd5, 1'b1, 64'd15);
+      send(ALU_SUB, 64'd10, 64'd999, 64'd4, '0, 1'b1, 7'd5, 1'b1, 64'd6);
+    end
+
     // same register as source and destination: add x5, x5, x5
     send(ALU_ADD, 64'd21, 64'd21, '0, '0, 1'b0, 7'd5, 1'b1, 64'd42);
     // x0 destination: wr_en arrives as 0 and must leave as 0
@@ -297,7 +324,10 @@ module alu_tb;
     resp_ready = 1'b0;
     send(ALU_ADD, 64'd100, 64'd1, '0, '0, 1'b0, 7'd5, 1'b1, 64'd101);   // A: accepted (output empty)
     @(negedge clk);                                                     // A now held
-    req.op = ALU_ADD; req.src1 = 64'd200; req.src2 = 64'd2; req.age = next_age;  // present B
+    // B is driven by hand here, so it goes into both places: src2 for the R
+    // pipeline, imm for the I pipeline (use_imm is already 0 from `send`).
+    req.op = ALU_ADD; req.src1 = 64'd200; req.src2 = 64'd2; req.imm = 64'd2;
+    req.age = next_age;                                                 // present B
     repeat (3) begin
       #1;
       check(req_ready  == 1'b0, "back-pressure: req_ready must be 0 while output is held");
@@ -374,6 +404,10 @@ module alu_tb;
       imm = random_operand();
       pc  = {$random(seed), $random(seed)} & ~xlen_t'(3);
       ui  = $random(seed);
+      // The I pipeline only ever receives immediate forms, and LUI/AUIPC read
+      // the immediate itself, so forcing use_imm keeps the model's `imm`
+      // argument and the semantic second operand the same value.
+      if (IMM_ONLY) ui = 1'b1;
       send(op, a, b, imm, pc, ui, tag_t'($random(seed)), 1'b1,
            model(op, a, ui ? imm : b, imm, pc));
     end

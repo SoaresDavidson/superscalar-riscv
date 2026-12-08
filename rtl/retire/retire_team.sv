@@ -5,7 +5,7 @@ module retire_team
   import dispatch_pkg::*;
 #(
     parameter  int W        = 3,
-    parameter  int WB_N     = 4,
+    parameter  int WB_N     = 5,
     parameter  int ROB_ROWS = 16,
     parameter  bit DEEP2    = 1'b0,
     parameter  bit DBG_EN   = 1'b1,
@@ -71,8 +71,11 @@ module retire_team
     if (W != 3) begin : g_assert_w
       ERROR_W_MUST_BE_3 u_assert ();
     end
-    if (WB_N != 4) begin : g_assert_wb_n
-      ERROR_WB_N_MUST_BE_4 u_assert ();
+    // 5 ROB response ports since decision 18 split the ALU: 0 ALU R,
+    // 1 Branch Unit, 2 AGU, 3 load, 4 ALU I. Port 4 is a plain completion
+    // port like port 0 -- no redirect, no exception -- so XC_PORTS stays 3.
+    if (WB_N != 5) begin : g_assert_wb_n
+      ERROR_WB_N_MUST_BE_5 u_assert ();
     end
     if (SHIFT < 0) begin : g_assert_shift
       ERROR_AGE_NARROWER_THAN_ROB_TAG u_assert ();

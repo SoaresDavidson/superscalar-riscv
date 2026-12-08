@@ -158,6 +158,35 @@ package execute_pkg;
     endfunction
 
     // ---------------------------------------------------------------------
+    // Which of the two integer pipelines executes an ALU op (decision 18).
+    // The R pipeline reads src1 and src2 from the PRF; the I pipeline reads
+    // only src1 and always takes imm as the second operand.
+    //
+    // The op alone cannot tell them apart -- ADD and ADDI are both ALU_ADD --
+    // so the answer comes from use_imm. The three ops that read NO register
+    // (LUI, AUIPC and the JAL link) are named explicitly: they go to the I
+    // pipeline, which has a single read port, leaving the R pipeline free for
+    // the real two-register work. ALU_PC4 needs the case because Decode
+    // leaves its use_imm at 0 -- it uses no second operand at all.
+    //
+    // Only meaningful when fu_of(op) == FU_ALU.
+    // ---------------------------------------------------------------------
+    typedef enum logic [0:0] {
+        ALU_PIPE_R = 1'd0,  // two registers
+        ALU_PIPE_I = 1'd1   // register and immediate
+    } alu_pipe_t;
+
+    function automatic alu_pipe_t alu_pipe_of(input exec_op_t op, input logic use_imm);
+        case (op)
+            ALU_LUI, ALU_AUIPC, ALU_PC4: return ALU_PIPE_I;
+            default: begin
+                if (use_imm) return ALU_PIPE_I;
+                else return ALU_PIPE_R;
+            end
+        endcase
+    endfunction
+
+    // ---------------------------------------------------------------------
     // Micro-operation: Decode -> Rename / Dispatch, one per bundle slot.
     //
     // It names only ARCHITECTURAL registers: no tag, no PRF index, no ROB
