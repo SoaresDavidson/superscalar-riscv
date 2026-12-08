@@ -13,6 +13,7 @@
     "dir::../issue/rs_mem.sv",
     "dir::../execute/alu.sv",
     "dir::../execute/agu.sv",
+    "dir::../execute/branch_unit.sv",
     "dir::../completion/completion.sv",
     "dir::../memory/store_buffer.sv",
     "dir::../memory/load_buffer.sv",
