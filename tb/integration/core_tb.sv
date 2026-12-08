@@ -319,7 +319,7 @@ module core_tb #(
           if (u_core.be_redirect_pc !== MTVEC)
             $fatal(1, "flush redireciona para %h, esperado mtvec %h ou %h (SD + 4)",
                    u_core.be_redirect_pc, MTVEC, RESET_PC + 64'(4 * (viol_sd + 1)));
-          if (rd_out > 0 || u_core.u_load_pipe.e2_valid) seen_flush_rd = 1'b1;
+          if (rd_out > 0 || u_core.u_load_pipe.e2.valid) seen_flush_rd = 1'b1;
         end
       end
 

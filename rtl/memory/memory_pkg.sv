@@ -7,18 +7,12 @@
 // Pointers are an index counted modulo *_ENTRIES plus a wrap bit. SystemVerilog
 // has no function generic over a type, so each pointer type has its own
 // version, written once here.
-//
-// The helpers take a whole pointer or address and use only part of it: the
-// selects stay inside functions (Icarus: no variable index followed by a
-// second select in an always_* block).
 /* verilator lint_off UNUSEDSIGNAL */
 package memory_pkg;
   import execute_pkg::*;
 
   // ---------------------------------------------------------------------
   // Payloads between the blocks. valid/ready travel as separate ports.
-  // Read a field into a continuous assign, never inside an always_* block
-  // (Icarus: "sorry: constant selects").
   // ---------------------------------------------------------------------
   // A load: the load buffer's reissue (load_buffer -> load_pipe) and the
   // load part of an execution (ld_ex_t).

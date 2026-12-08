@@ -50,29 +50,21 @@ module data_mem
     if (INIT_FILE != "") $readmemh(INIT_FILE, mem);
   end
 
-  // Only the index bits that fit the depth are used: addresses wrap.
-  // Fields of the write, read once (Icarus: no struct field read inside an
-  // always_* block).
-  xlen_t      wr_addr, wr_data;
-  logic [7:0] wr_strb;
-  assign wr_addr = wr.addr;
-  assign wr_data = wr.data;
-  assign wr_strb = wr.strb;
 
+  // Only the index bits that fit the depth are used: addresses wrap.
   logic [IDX_W-1:0] rd_i, wr_i;
   assign rd_i = IDX_W'(dw_of(rd_addr));
-  assign wr_i = IDX_W'(dw_of(wr_addr));
+  assign wr_i = IDX_W'(dw_of(wr.addr));
 
   logic rd_go, wr_go;
   assign rd_go    = rd_valid && rd_ready;
   assign wr_ready = !(rd_go && (rd_i == wr_i));   // same row of the array
   assign wr_go    = wr_valid && wr_ready;
 
-  // Byte enables as a bit mask (no variable index followed by a second
-  // select: Icarus).
+  // Byte enables as a bit mask.
   xlen_t wr_mask;
   for (genvar b = 0; b < 8; b++) begin : g_mask
-    assign wr_mask[8*b +: 8] = {8{wr_strb[b]}};
+    assign wr_mask[8*b +: 8] = {8{wr.strb[b]}};
   end
 
   // rd_ready: always 1, or dropped at random.
@@ -85,7 +77,7 @@ module data_mem
   end
 
   always_ff @(posedge clk)
-    if (wr_go) mem[wr_i] <= (mem[wr_i] & ~wr_mask) | (wr_data & wr_mask);
+    if (wr_go) mem[wr_i] <= (mem[wr_i] & ~wr_mask) | (wr.data & wr_mask);
 
   // Read pipeline: stage 0 takes the word at the accepting edge, the answer
   // leaves stage LAT-1.

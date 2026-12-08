@@ -20,9 +20,6 @@ Structs que trafegam entre os blocos do Memory. Cada um é só a carga útil:
 | `st_chk_t` | `addr`, `op`, `age` | store que saiu da AGU → `load_buffer` (violação); o `core` monta a partir do `agu_resp` |
 | `dmem_wr_t` | `addr`, `data`, `strb` | `store_buffer` → `data_mem`/`data_mem_sram`, pelas portas `dmem_wr*` do `core` |
 
-Os blocos copiam os campos de uma entrada struct para fios locais num `assign`
-contínuo: o Icarus não aceita ler campo de struct dentro de `always_*`.
-
 Funções usadas pelos blocos do Memory, escritas uma vez: `byte_mask` (bytes da
 palavra que um acesso toca), `lane` (dado deslocado para esses bytes), `dw_of`
 (número da palavra de 64 bits), `load_extract` (resultado do load a partir da

@@ -62,10 +62,19 @@ module store_buffer
     output logic                sb_empty
 );
 
-  localparam logic [1:0] S_FREE = 2'd0;
-  localparam logic [1:0] S_RES  = 2'd1;   // reserved: no address or data yet
-  localparam logic [1:0] S_FIN  = 2'd2;   // finished: address and data, speculative
-  localparam logic [1:0] S_COMP = 2'd3;   // completed: committed, waiting to write
+  typedef enum logic [1:0] {
+    S_FREE,
+    S_RES,    // reserved: no address or data yet
+    S_FIN,    // finished: address and data, speculative
+    S_COMP    // completed: committed, waiting to write
+  } state_t;
+
+  // What the AGU writes into an entry.
+  typedef struct packed {
+    xlen_t    addr;
+    xlen_t    data;
+    exec_op_t op;
+  } sb_ent_t;
 
   // Helpers (byte_mask, lane, dw_of, sb_ptr_idx, sb_ptr_dist): memory_pkg.
 
@@ -73,14 +82,11 @@ module store_buffer
   // State. The ent_ prefix marks a per-entry array: ent_x[i] is field x of
   // store buffer entry i.
   // ---------------------------------------------------------------------------
-  sb_ptr_t    head, commit_ptr, tail;
-  logic [1:0] ent_state [N];
-  xlen_t      ent_addr  [N];
-  xlen_t      ent_data  [N];
-  exec_op_t   ent_op    [N];
+  sb_ptr_t head, commit_ptr, tail;
+  state_t  ent_state [N];
+  sb_ent_t ent       [N];
 
-  // Per-entry views for the search and the write, by genvar (Icarus: no
-  // variable index followed by a second select).
+  // Per-entry views for the search and the write.
   logic [7:0]      ent_mask [N];
   xlen_t           ent_lane [N];
   // Doubleword number (address >> 3), not the byte address with the low 3
@@ -88,16 +94,16 @@ module store_buffer
   // narrower, so every comparator in the search is smaller. Accesses are
   // aligned (decision 8), so none spans two doublewords, and two accesses can
   // overlap only if their doubleword numbers are equal. The low 3 bits are not
-  // lost: they stay in ent_addr and give ent_mask and ent_lane.
+  // lost: they stay in ent[i].addr and give ent_mask and ent_lane.
   logic [XLEN-4:0] ent_dw   [N];
   logic            ent_vis  [N];   // finished or completed: visible to loads
   logic [31:0]     ent_dist [N];   // entries after the head
 
   for (genvar i = 0; i < N; i++) begin : g_view
-    assign ent_mask[i] = byte_mask(ent_addr[i], ent_op[i]);
-    assign ent_lane[i] = lane(ent_addr[i], ent_data[i]);
-    assign ent_dw[i]   = dw_of(ent_addr[i]);
-    assign ent_vis[i]  = (ent_state[i] == S_FIN) || (ent_state[i] == S_COMP);
+    assign ent_mask[i] = byte_mask(ent[i].addr, ent[i].op);
+    assign ent_lane[i] = lane(ent[i].addr, ent[i].data);
+    assign ent_dw[i]   = dw_of(ent[i].addr);
+    assign ent_vis[i]  = ent_state[i] inside {S_FIN, S_COMP};
     assign ent_dist[i] = (i + N - sb_ptr_idx(head)) % N;
   end
 
@@ -129,9 +135,9 @@ module store_buffer
   end
 
   assign wr_valid  = (commit_ptr != head);
-  assign wr.addr   = {ent_dw[hd], 3'b000};   // back to a byte address: start of the word
-  assign wr.data   = ent_lane[hd];
-  assign wr.strb   = ent_mask[hd];
+  assign wr        = '{addr: {ent_dw[hd], 3'b000},   // back to a byte address
+                       data: ent_lane[hd],
+                       strb: ent_mask[hd]};
   assign ret_valid = wr_valid && wr_ready;
   assign ret_idx   = head;
 
@@ -165,23 +171,17 @@ module store_buffer
       end
   end
 
-  assign fw_resp.match = found;
-  assign fw_resp.full  = found && ((ld_mask & ~ent_mask[best]) == '0);
-  assign fw_resp.data  = ent_lane[best];
-  assign fw_resp.idx   = sb_ptr_add(head, best_d);
+  assign fw_resp = '{match: found,
+                     full:  found && ((ld_mask & ~ent_mask[best]) == '0),
+                     data:  ent_lane[best],
+                     idx:   sb_ptr_add(head, best_d)};
 
   // ---------------------------------------------------------------------------
   // Update
   // ---------------------------------------------------------------------------
   logic [31:0] n_alloc, n_commit;
-  always_comb begin
-    n_alloc  = 0;
-    n_commit = 0;
-    for (int k = 0; k < W; k++) begin
-      n_alloc  = n_alloc  + 32'(sb_alloc[k]);
-      n_commit = n_commit + 32'(st_commit[k]);
-    end
-  end
+  assign n_alloc  = 32'($countones(sb_alloc));
+  assign n_commit = 32'($countones(st_commit));
 
   // Entries committed in this cycle: they survive a flush of the same cycle.
   logic committing [N];
@@ -189,11 +189,7 @@ module store_buffer
     assign committing[i] = ((i + N - sb_ptr_idx(commit_ptr)) % N) < n_commit;
   end
 
-  xlen_t st_addr;
-  logic  st_exc;
-  logic  unused_resp;   // fields of the store's response the buffer does not need
-  assign st_addr     = st_resp.result;
-  assign st_exc      = st_resp.exception;
+  logic unused_resp;   // fields of the store's response the buffer does not need
   assign unused_resp = &{1'b0, st_resp.dst_tag, st_resp.wr_en, st_resp.age, st_resp.cause};
 
   sb_ptr_t commit_ptr_next;
@@ -221,16 +217,14 @@ module store_buffer
         // Everything not completed goes back to free; the tail returns to
         // the completed boundary, after this cycle's commit.
         for (int i = 0; i < N; i++)
-          if (!committing[i] && (ent_state[i] == S_RES || ent_state[i] == S_FIN))
+          if (!committing[i] && ent_state[i] inside {S_RES, S_FIN})
             ent_state[i] <= S_FREE;
         tail <= commit_ptr_next;
       end else begin
         // Execution: the AGU fills the store's reserved entry.
-        if (st_valid && !st_exc) begin
+        if (st_valid && !st_resp.exception) begin
           ent_state[st_i] <= S_FIN;
-          ent_addr[st_i]  <= st_addr;
-          ent_data[st_i]  <= st_data;
-          ent_op[st_i]    <= st_op;
+          ent[st_i]       <= '{addr: st_resp.result, data: st_data, op: st_op};
         end
         // Reservation: entries from the tail.
         for (int j = 0; j < W; j++)

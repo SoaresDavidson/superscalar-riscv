@@ -54,40 +54,15 @@ module load_buffer
     input logic [W-1:0] ld_commit
 );
 
-    // Fields of the struct inputs, read once (Icarus: no struct field read
-    // inside an always_* block).
-    lsq_idx_t ex_idx;
-    xlen_t    ex_addr;
-    exec_op_t ex_op;
-    age_t     ex_age;
-    logic     ex_fw_match;
-    logic     ex_fw_full;
-    sb_ptr_t  ex_fw_idx;
-    assign ex_idx      = ex.ld.idx;
-    assign ex_addr     = ex.ld.addr;
-    assign ex_op       = ex.ld.op;
-    assign ex_age      = ex.ld.age;
-    assign ex_fw_match = ex.fw.match;
-    assign ex_fw_full  = ex.fw.full;
-    assign ex_fw_idx   = ex.fw.idx;
-
-    ld_info_t ex_ld;  // the whole load, kept in its entry
-    assign ex_ld = ex.ld;
-
     logic unused_ex;  // the forwarded data goes to the load pipe only
     assign unused_ex = &{1'b0, ex.fw.data};
 
-    xlen_t    sx_addr;
-    exec_op_t sx_op;
-    age_t     sx_age;
-    assign sx_addr = sx.addr;
-    assign sx_op   = sx.op;
-    assign sx_age  = sx.age;
-
-    localparam logic [1:0] S_FREE = 2'd0;
-    localparam logic [1:0] S_RES  = 2'd1;  // reserved, or reissued and not executed yet
-    localparam logic [1:0] S_WAIT = 2'd2;  // executed, waiting for an older store to leave
-    localparam logic [1:0] S_FIN  = 2'd3;  // read its data: checked for violations
+    typedef enum logic [1:0] {
+        S_FREE,
+        S_RES,   // reserved, or reissued and not executed yet
+        S_WAIT,  // executed, waiting for an older store to leave
+        S_FIN    // read its data: checked for violations
+    } state_t;
 
     // Helpers (byte_mask, dw_of, lb_ptr_idx, lb_ptr_dist): memory_pkg.
 
@@ -95,7 +70,7 @@ module load_buffer
     // State
     // ---------------------------------------------------------------------------
     lb_ptr_t head, tail;
-    logic [1:0] ent_state[N];
+    state_t ent_state[N];
     logic ent_ready[N];  // waiting, and its store has left: reissue it
     // The load as it executed: index, address, op, color, dst_tag, age. The
     // index is the entry's own pointer, wrap bit included, which does not
@@ -114,77 +89,50 @@ module load_buffer
     // ---------------------------------------------------------------------------
     // Execution: the load finishes unless an older store covers only part of it
     // ---------------------------------------------------------------------------
-    assign ex_done      = !(ex_fw_match && !ex_fw_full);
+    assign ex_done      = !(ex.fw.match && !ex.fw.full);
 
     // A load that decides to wait in the cycle its store leaves would wait for
     // a store that never leaves again: it is ready for reissue at once (the
     // memory read of this cycle does not see that store's write).
     logic ex_wake_now;
-    assign ex_wake_now = ret_valid && (ex_fw_idx == ret_idx);
-
-    // ---------------------------------------------------------------------------
-    // Per-entry views, by genvar (Icarus: no variable index followed by a
-    // second select)
-    // ---------------------------------------------------------------------------
-    logic [     7:0] st_mask;
-    logic [XLEN-4:0] st_dw;  // doubleword number (address >> 3), as in store_buffer
-    assign st_mask = byte_mask(sx_addr, sx_op);
-    assign st_dw   = dw_of(sx_addr);
-
-    logic ent_viol[N];  // a finished load younger than the store overlaps it
-    logic ent_wake[N];  // a waiting load whose store leaves now
-    logic ent_reissue  [N];  // ready for reissue
-
-    for (genvar i = 0; i < N; i++) begin : g_view
-        logic [     7:0] m;
-        logic [XLEN-4:0] dw;
-        ld_info_t ld;  // a copy: Icarus aborts on ent_ld[i].addr
-        logic     unused_ld;  // the violation check needs no index, color or tag
-        assign ld = ent_ld[i];
-        assign unused_ld = &{1'b0, ld.idx, ld.color, ld.dst_tag};
-        assign m  = byte_mask(ld.addr, ld.op);
-        assign dw = dw_of(ld.addr);
-        assign ent_viol[i] = (ent_state[i] == S_FIN) && age_is_younger(
-            ld.age, sx_age
-        ) && (dw == st_dw) && ((m & st_mask) != '0);
-        assign ent_wake[i] = (ent_state[i] == S_WAIT) && ret_valid && (ent_st_blocking_idx[i] == ret_idx);
-        assign ent_reissue[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
-    end
+    assign ex_wake_now = ret_valid && (ex.fw.idx == ret_idx);
 
     // ---------------------------------------------------------------------------
     // Violation: an older store executes after a younger load read. The load
     // finishing in this same cycle is checked too: neither search sees the other.
     // ---------------------------------------------------------------------------
-    logic ex_viol;
-    logic [XLEN-4:0] ex_dw;
-    assign ex_dw = dw_of(ex_addr);
-    assign ex_viol = ex_valid && ex_done && age_is_younger(
-        ex_age, sx_age
-    ) && (ex_dw == st_dw) && ((byte_mask(
-        ex_addr, ex_op
-    ) & st_mask) != '0);
+    // Load ld overlaps the store sx: younger, same doubleword, a common byte.
+    // It reads only the address, op and age of the load.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic hits_store(input ld_info_t ld);
+        return age_is_younger(ld.age, sx.age) && (dw_of(ld.addr) == dw_of(sx.addr)) &&
+               ((byte_mask(ld.addr, ld.op) & byte_mask(sx.addr, sx.op)) != '0);
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
 
-    logic any_viol;
-    always_comb begin
-        any_viol = ex_viol;
-        for (int i = 0; i < N; i++) if (ent_viol[i]) any_viol = 1'b1;
+    logic [N-1:0] ent_viol;     // a finished load younger than the store overlaps it
+    logic [N-1:0] ent_wake;     // a waiting load whose store leaves now
+    logic [N-1:0] ent_reissue;  // ready for reissue
+
+    for (genvar i = 0; i < N; i++) begin : g_view
+        assign ent_viol[i]    = (ent_state[i] == S_FIN) && hits_store(ent_ld[i]);
+        assign ent_wake[i]    = (ent_state[i] == S_WAIT) && ret_valid &&
+                                (ent_st_blocking_idx[i] == ret_idx);
+        assign ent_reissue[i] = (ent_state[i] == S_WAIT) && ent_ready[i];
     end
 
-    assign viol_valid = sx_valid && !flush && any_viol;
-    assign viol_age   = sx_age;
+    logic ex_viol;
+    assign ex_viol = ex_valid && ex_done && hits_store(ex.ld);
+
+    assign viol_valid = sx_valid && !flush && (ex_viol || |ent_viol);
+    assign viol_age   = sx.age;
 
     // ---------------------------------------------------------------------------
     // Reservations and commits of this cycle
     // ---------------------------------------------------------------------------
     logic [31:0] n_alloc, n_commit;
-    always_comb begin
-        n_alloc  = 0;
-        n_commit = 0;
-        for (int k = 0; k < W; k++) begin
-            n_alloc  = n_alloc + 32'(lb_alloc[k]);
-            n_commit = n_commit + 32'(ld_commit[k]);
-        end
-    end
+    assign n_alloc  = 32'($countones(lb_alloc));
+    assign n_commit = 32'($countones(ld_commit));
 
     // ---------------------------------------------------------------------------
     // Reissue: the oldest ready load, picked with an age matrix.
@@ -250,7 +198,7 @@ module load_buffer
     end
 
     // The oldest ready entry: ready, and older than every other ready entry.
-    logic reissue_win[N];  // one-hot
+    logic [N-1:0] reissue_win;  // one-hot
     always_comb begin
         for (int i = 0; i < N; i++) begin
             reissue_win[i] = ent_reissue[i];
@@ -260,17 +208,13 @@ module load_buffer
     end
 
     // One-hot AND-OR mux of the winner's whole entry.
-    logic reissue_found;
     always_comb begin
-        reissue_found = 1'b0;
-        reissue       = '0;
-        for (int i = 0; i < N; i++) begin
-            reissue_found = reissue_found | reissue_win[i];
-            reissue       = reissue | ({$bits(ld_info_t){reissue_win[i]}} & ent_ld[i]);
-        end
+        reissue = '0;
+        for (int i = 0; i < N; i++)
+            reissue = reissue | ({$bits(ld_info_t){reissue_win[i]}} & ent_ld[i]);
     end
 
-    assign reissue_valid = reissue_found && !flush;
+    assign reissue_valid = |reissue_win && !flush;
 
     // ---------------------------------------------------------------------------
     // Update
@@ -285,7 +229,7 @@ module load_buffer
     logic [LB_PTR_W-2:0] ex_i;  // entry of the executing load
     logic [LB_PTR_W-2:0] commit_i[W];  // entry freed by commit slot g
     logic [LB_PTR_W-2:0] alloc_i [W];  // entry reserved by bundle slot g
-    assign ex_i = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_t'(ex_idx)));
+    assign ex_i = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_t'(ex.ld.idx)));
     for (genvar g = 0; g < W; g++) begin : g_slot_i
         assign commit_i[g] = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_add(head, g)));
         assign alloc_i[g]  = (LB_PTR_W - 1)'(lb_ptr_idx(lb_ptr_add(tail, g)));
@@ -327,8 +271,8 @@ module load_buffer
                 if (ex_valid) begin
                     ent_state[ex_i]   <= ex_done ? S_FIN : S_WAIT;
                     ent_ready[ex_i]   <= !ex_done && ex_wake_now;
-                    ent_ld[ex_i]      <= ex_ld;
-                    ent_st_blocking_idx[ex_i] <= ex_fw_idx;
+                    ent_ld[ex_i]      <= ex.ld;
+                    ent_st_blocking_idx[ex_i] <= ex.fw.idx;
                 end
 
                 // Reservation: entries from the tail.
