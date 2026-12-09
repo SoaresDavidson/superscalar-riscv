@@ -19,7 +19,7 @@
 //       write in the same cycle       S11 forwarding search
 //   S4  write data, address, strobe   S12 two commits in one cycle (robustness:
 //   S5  memory busy (wr_ready = 0)        the retire_team never does it)
-//   S6  flush: completed entries stay
+//   S6  flush: completed entries stay     S13 forwarding search across the wrap
 module store_buffer_tb;
   import execute_pkg::*;
   import memory_pkg::*;
@@ -455,6 +455,63 @@ module store_buffer_tb;
     expect_wr(64'h8400, 64'hE0, 8'hFF, sb(1'b0, 0), "first");
     tick();
     expect_wr(64'h8408, 64'hE1, 8'hFF, sb(1'b0, 1), "second");
+
+    // S13: forwarding search with the head in the middle of the buffer, so
+    // program order and entry index disagree. Head at entry 10; the stores,
+    // oldest first, sit in entries 10, 11, 0 and 1, all in one doubleword:
+    //   10: SD 0x8500   11: SB 0x8500   0: SD 0x8500   1: SW 0x8504
+    // The youngest overlapping store is often not the one with the highest index.
+    cur = "S13 forwarding across the wrap";
+    do_reset();
+    for (int i = 0; i < 10; i++) begin   // move head and tail to entry 10
+      alloc(1);
+      store(sb(1'b0, i), 64'h8000, 64'h0, AGU_SD);
+      commit();
+    end
+    tick();
+    chk(sb_empty === 1'b1 && sb_tail === sb(1'b0, 10), "head and tail at entry 10");
+    alloc(3);
+    alloc(1);
+    store(sb(1'b0, 10), 64'h8500, 64'hA0A0_A0A0_A0A0_A0A0, AGU_SD);
+    store(sb(1'b0, 11), 64'h8500, 64'h0000_0000_0000_00B1, AGU_SB);
+    store(sb(1'b1,  0), 64'h8500, 64'hC0C0_C0C0_C0C0_C0C0, AGU_SD);
+    store(sb(1'b1,  1), 64'h8504, 64'h0000_0000_D1D1_D1D1, AGU_SW);
+    // LD, color entry 1: all four overlap; entry 1 is the youngest and covers
+    // only bytes 4..7.
+    fw_addr = 64'h8500; fw_op = AGU_LD; fw_color = sb(1'b1, 1);
+    settle();
+    chk(fw_match === 1'b1 && fw_full === 1'b0 && fw_idx === sb(1'b1, 1),
+        "LD, color 1: entry 1 is the youngest, partial cover");
+    // LD, color entry 0: entry 0 is younger than 10 and 11.
+    fw_color = sb(1'b1, 0);
+    settle();
+    chk(fw_match === 1'b1 && fw_full === 1'b1 && fw_idx === sb(1'b1, 0),
+        "LD, color 0: entry 0 beats entries 10 and 11");
+    chk(fw_data === 64'hC0C0_C0C0_C0C0_C0C0, "entry 0's data");
+    // LW 0x8500, color entry 1: entry 1 (bytes 4..7) does not overlap; entry 0
+    // is the youngest of 10, 11 and 0.
+    fw_op = AGU_LW; fw_color = sb(1'b1, 1);
+    settle();
+    chk(fw_match === 1'b1 && fw_full === 1'b1 && fw_idx === sb(1'b1, 0),
+        "LW 0x8500, color 1: entry 0, not entry 11");
+    // LW 0x8504, color entry 0: entries 10 and 0 overlap, 11 (byte 0) does not.
+    fw_addr = 64'h8504; fw_color = sb(1'b1, 0);
+    settle();
+    chk(fw_match === 1'b1 && fw_full === 1'b1 && fw_idx === sb(1'b1, 0),
+        "LW 0x8504, color 0: entry 0, not entry 10");
+    chk(fw_data[63:32] === 32'hC0C0_C0C0, "entry 0's data in bytes 4..7");
+    // LB 0x8500, color entry 11: entries 10 and 11 are older; 11 wins.
+    fw_addr = 64'h8500; fw_op = AGU_LB; fw_color = sb(1'b0, 11);
+    settle();
+    chk(fw_match === 1'b1 && fw_full === 1'b1 && fw_idx === sb(1'b0, 11),
+        "LB, color 11: entry 11 beats entry 10");
+    chk(fw_data[7:0] === 8'hB1, "entry 11's byte");
+    // LB 0x8501, color entry 11: entry 11 writes only byte 0, so entry 10 wins.
+    fw_addr = 64'h8501;
+    settle();
+    chk(fw_match === 1'b1 && fw_full === 1'b1 && fw_idx === sb(1'b0, 10),
+        "LB 0x8501, color 11: entry 10");
+    chk(fw_data[15:8] === 8'hA0, "entry 10's byte 1");
 
     $display("PASS store_buffer_tb (%0d checks)", checks);
     $finish;

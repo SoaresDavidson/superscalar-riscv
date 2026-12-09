@@ -165,30 +165,51 @@ module store_buffer
     assign color_d  = sb_ptr_dist(fw_req.color, head);
     assign color_ok = color_d < used_entries;
 
-    logic        found;
-    sb_ent_t     best;    // the store found
-    logic [31:0] best_d;  // its distance from the head
+    // Every entry is tested at once (hit), and the youngest hit is chosen
+    // without walking the entries in order: entry i wins when no other hit is
+    // younger. Whether entry j is younger than entry i depends only on the
+    // head, not on the load, so the choice costs one AND per pair and the
+    // answer leaves through an AND-OR mux. A loop that kept the best entry so
+    // far, comparing each entry against it, chained N comparators and muxes
+    // in series and was the critical path of the block.
+    logic [N-1:0] hit;              // an older, visible store that overlaps the load
+    logic [N-1:0] younger_hit[N];   // younger_hit[i][j]: entry j hits and is younger than i
+    logic [N-1:0] pick;             // the youngest hit (one-hot, or zero)
 
     always_comb begin
-        found  = 1'b0;
-        best   = '0;
-        best_d = 0;
         for (int i = 0; i < N; i++)
-        if (color_ok && ent_vis[i] && ent_dist[i] <= color_d && ent[i].dw == ld_dw &&
-          (ent[i].mask & ld_mask) != '0 && (!found || ent_dist[i] > best_d)) begin
-            found  = 1'b1;
-            best   = ent[i];
-            best_d = ent_dist[i];
+            hit[i] = color_ok && ent_vis[i] && ent_dist[i] <= color_d && ent[i].dw == ld_dw &&
+                     (ent[i].mask & ld_mask) != '0;
+        for (int i = 0; i < N; i++) begin
+            for (int j = 0; j < N; j++) younger_hit[i][j] = hit[j] && ent_dist[j] > ent_dist[i];
+            pick[i] = hit[i] && younger_hit[i] == '0;
         end
     end
 
-    logic unused_pick;  // fields of the picked entries the write and the answer do not need
-    assign unused_pick = &{1'b0, hd_ent.state, best.state, best.dw};
+    logic        found;
+    logic [ 7:0] best_mask;  // the store found: its bytes,
+    xlen_t       best_lane;  // its data
+    logic [31:0] best_d;     // and its distance from the head
+
+    always_comb begin
+        found     = |hit;
+        best_mask = '0;
+        best_lane = '0;
+        best_d    = 0;
+        for (int i = 0; i < N; i++) begin
+            best_mask |= pick[i] ? ent[i].mask : '0;
+            best_lane |= pick[i] ? ent[i].lane : '0;
+            best_d    |= pick[i] ? ent_dist[i] : '0;
+        end
+    end
+
+    logic unused_pick;  // fields of the head entry the write does not need
+    assign unused_pick = &{1'b0, hd_ent.state};
 
     assign fw_resp = '{
             match: found,
-            full: found && ((ld_mask & ~best.mask) == '0),
-            data: best.lane,
+            full: found && ((ld_mask & ~best_mask) == '0),
+            data: best_lane,
             idx: sb_ptr_add(head, best_d)
         };
 

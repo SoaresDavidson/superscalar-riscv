@@ -81,6 +81,13 @@ ponteiros contam o índice módulo 12 e têm um bit de volta (`sb_ptr_add`,
   `fw_resp.full` diz se esse store cobre todos os bytes do load; só então
   `fw_resp.data` serve como dado. Uma cor que já saiu do buffer não seleciona
   nada.
+- A busca testa todas as entradas em paralelo e escolhe o store mais novo sem
+  percorrer as entradas em ordem: uma entrada vence quando nenhuma outra que
+  também se sobrepõe ao load é mais nova que ela. Saber se uma entrada é mais
+  nova que outra depende só do `head`, não do load, e a resposta sai por um mux
+  AND-OR. Antes, um laço guardava o melhor store até então e comparava cada
+  entrada com ele; isso punha 12 comparadores e muxes em série, e era o caminho
+  crítico do bloco no LibreLane.
 
 ## `load_buffer`
 
@@ -262,13 +269,14 @@ forwarding ignorando E2 ocupado, load com exceção não aceito, leitura durante
 o `drop`, resposta no ciclo do flush, `LH` sem extensão de sinal) fazem o
 teste falhar.
 
-`tb/unit/store_buffer_tb.sv` (202 verificações), casos S1 a S12: reset,
+`tb/unit/store_buffer_tb.sv` (213 verificações), casos S1 a S13: reset,
 reserva de um bundle, execução fora de ordem com escrita em ordem (commit e
 escrita no mesmo ciclo), formato da escrita por tamanho e posição, memória
 ocupada, flush com *completed* que ficam, commit e flush no mesmo ciclo,
 store com exceção, buffer cheio, volta dos ponteiros, busca de forwarding
 (cobertura total e parcial, cor antes do primeiro store, entrada reservada
-ignorada, *completed* ainda visível) e dois commits no mesmo ciclo. Quatro
-mutações do RTL (flush que descarta o commit do mesmo ciclo, busca pelo mais
-antigo, cobertura sempre total, cor sem teste de validade) fazem o teste
-falhar.
+ignorada, *completed* ainda visível), dois commits no mesmo ciclo e busca de
+forwarding com o `head` no meio do buffer, em que o store mais novo não é o de
+maior índice. Cinco mutações do RTL (flush que descarta o commit do mesmo
+ciclo, busca pelo mais antigo, busca pelo maior índice, cobertura sempre total,
+cor sem teste de validade) fazem o teste falhar.
