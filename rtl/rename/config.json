@@ -3,7 +3,7 @@
   "VERILOG_FILES": [
     "dir::PRFRename.sv"
   ],
-  "CLOCK_PERIOD": 25,
+  "CLOCK_PERIOD": 50,
   "CLOCK_PORT": "clk",
   "FP_CORE_UTIL": 30,
   "PL_TARGET_DENSITY_PCT": 40,

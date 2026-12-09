@@ -5,7 +5,7 @@
   ],
   "USE_SLANG": true,
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 25,
+  "CLOCK_PERIOD": 50,
   "SYNTH_ABC_BUFFERING": true,
   "FP_SIZING": "absolute",
   "DIE_AREA": [

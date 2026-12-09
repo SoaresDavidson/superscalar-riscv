@@ -36,7 +36,7 @@
   ],
   "USE_SLANG": true,
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 25,
+  "CLOCK_PERIOD": 50,
   "SYNTH_ABC_BUFFERING": true,
   "FP_SIZING": "relative",
   "FP_CORE_UTIL": 35,
@@ -44,5 +44,7 @@
   "RUN_ANTENNA_REPAIR": false,
   "RUN_HEURISTIC_DIODE_INSERTION": true,
   "GRT_ADJUSTMENT": 0.25,
+  "GRT_ALLOW_CONGESTION": true,
+  "GRT_OVERFLOW_ITERS": 5,
   "RUN_KLAYOUT_XOR": false
 }
