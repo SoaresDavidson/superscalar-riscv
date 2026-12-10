@@ -103,6 +103,8 @@ make librelane-all -j4                             # todas as configs rtl/*/conf
 make -s librelane-status                           # progresso da última rodada de cada config
 make librelane-watch                               # o mesmo, ao vivo e navegável (j/k, Enter abre os logs, x roda a config)
 make librelane-watch LIBRELANE_CONFIGS='rtl/memory/config-*.json'  # só algumas configs
+make librelane-run/rtl/rename/config.json LIBRELANE_TAG=util25 \
+  LIBRELANE_FLAGS='--to OpenROAD.GlobalRouting -c FP_CORE_UTIL=25'  # só até o roteamento global, com um valor trocado
 ```
 
 Os resultados ficam em `runs/`, ao lado da config.

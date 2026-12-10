@@ -70,6 +70,15 @@ LIBRELANE_RUN    := docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 LIBRELANE_CONFIGS := $(wildcard rtl/*/config*.json)
 LIBRELANE_STAMP   := $(shell date +%Y-%m-%d_%H-%M-%S)
 
+# Extra LibreLane options for librelane-run/%, and a suffix for the run tag so
+# runs of one config with different options do not collide. A sweep stops at
+# global routing and changes one value, e.g.
+#   make librelane-run/rtl/rename/config.json LIBRELANE_TAG=util25 \
+#     LIBRELANE_FLAGS='--to OpenROAD.GlobalRouting -c FP_CORE_UTIL=25'
+# then reads the "Final congestion report" in the run's globalrouting log.
+LIBRELANE_FLAGS ?=
+LIBRELANE_TAG   ?=
+
 .PHONY: test test-unit test-integration test-isa test-sram lint librelane librelane-image librelane-all librelane-status librelane-watch clean $(TESTS)
 .PHONY: $(LIBRELANE_CONFIGS:%=librelane-run/%)
 
@@ -139,9 +148,10 @@ librelane-all: $(LIBRELANE_CONFIGS:%=librelane-run/%)
 $(LIBRELANE_CONFIGS:%=librelane-run/%): librelane-run/%: librelane-image
 	@echo "librelane: $* started"
 	@$(LIBRELANE_RUN) -w /work $(LIBRELANE_IMAGE) librelane --hide-progress-bar \
-	  --run-tag $(basename $(notdir $*))_$(LIBRELANE_STAMP) /work/$* > /dev/null 2>&1 \
+	  --run-tag $(basename $(notdir $*))_$(LIBRELANE_STAMP)$(LIBRELANE_TAG:%=_%) $(LIBRELANE_FLAGS) \
+	  /work/$* > /dev/null 2>&1 \
 	  && echo "librelane: $* OK" \
-	  || { echo "librelane: $* FAIL, see $(dir $*)runs/$(basename $(notdir $*))_$(LIBRELANE_STAMP)/flow.log"; exit 1; }
+	  || { echo "librelane: $* FAIL, see $(dir $*)runs/$(basename $(notdir $*))_$(LIBRELANE_STAMP)$(LIBRELANE_TAG:%=_%)/flow.log"; exit 1; }
 
 # Progress of the latest run of each config: steps done and the current step.
 # A full Classic run of these configs creates 74 step folders (80 steps, 6
