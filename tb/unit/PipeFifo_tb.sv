@@ -6,7 +6,7 @@
 module PipeFifo_tb #(
     parameter int DEPTH = 4
 );
-    localparam int DATA_W = 16;
+    localparam int DATA_W = 32;  // as synthesized (PipeFifo default), for N2 and N3
 
     logic clk = 0;
     always #5 clk = ~clk;
@@ -17,7 +17,14 @@ module PipeFifo_tb #(
     logic out_valid, out_ready = 0;
     logic [DATA_W-1:0] out_data;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+    PipeFifo dut (.*);
+`else
     PipeFifo #(.DATA_W(DATA_W), .DEPTH(DEPTH)) dut (.*);
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+    initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
     // ---- Modelo de referência ----
     logic [DATA_W-1:0] model[0:4095];

@@ -36,6 +36,9 @@ module completion_tb;
   fu_resp_t [ROB_N-1:0] rob_resp;
 
   completion dut (.*);
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   // Helpers
   int unsigned n_checks = 0;

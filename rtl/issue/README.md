@@ -176,3 +176,7 @@ cada uma com as suas portas de leitura; as três portas de FU emitindo no mesmo
 ciclo; dependência entre os dois pipelines (o consumidor só sai no ciclo
 seguinte ao wakeup); back-pressure num pipeline sem travar o outro, nos dois
 sentidos; e `lui`, `auipc` e o link do `jal` caindo no pipeline I.
+
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T="rs_int rs_mem" LEVEL=3`, sobre os runs de `config-rs_int.json` e
+`config-rs_mem.json`.

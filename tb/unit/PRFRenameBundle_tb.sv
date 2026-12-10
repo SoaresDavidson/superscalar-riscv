@@ -39,7 +39,14 @@ module PRFRenameBundle_tb;
     logic [READ_N-1:0] read_valid;
     logic [READ_N-1:0][XLEN-1:0] read_data;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+    PRFRename dut (.*);
+`else
     PRFRename #(.XLEN(XLEN), .ENTRIES(ENTRIES), .W(W), .WB_N(WB_N), .READ_N(READ_N)) dut (.*);
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+    initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
     // ---- Mock do Decode: escritor válido anterior mais próximo de cada registrador ----
     always_comb begin

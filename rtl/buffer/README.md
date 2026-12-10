@@ -66,3 +66,8 @@ inteiro, o que preserva a saída tudo ou nada do Decode (decisão 15).
 a FIFO cheia, entrada e saída no mesmo ciclo, wrap dos ponteiros, flush com
 dados em voo, flush no mesmo ciclo do handshake e reset no meio da operação,
 mais fases aleatórias com back-pressure e flush.
+
+Os níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3))
+rodam com `make test T=PipeFifo LEVEL=3`, sobre o run de `config.json`. Lá o
+testbench usa só `DEPTH = 4`, e `DATA_W` passou de 16 para 32 em todos os
+níveis, para bater com a netlist, sintetizada com os valores padrão.

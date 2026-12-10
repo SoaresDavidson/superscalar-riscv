@@ -1,0 +1,23 @@
+{
+  "DESIGN_NAME": "PRFRename",
+  "VERILOG_FILES": [
+    "dir::PRFRename.sv"
+  ],
+  "SYNTH_PARAMETERS": [
+    "ENTRIES=37",
+    "WB_N=2"
+  ],
+  "USE_SLANG": true,
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 50,
+  "SYNTH_ABC_BUFFERING": true,
+  "FP_SIZING": "relative",
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "RUN_ANTENNA_REPAIR": false,
+  "RUN_HEURISTIC_DIODE_INSERTION": false,
+  "RUN_KLAYOUT_XOR": false,
+  "FP_CORE_UTIL": 30,
+  "PL_TARGET_DENSITY_PCT": 40,
+  "GRT_ADJUSTMENT": 0.25
+}

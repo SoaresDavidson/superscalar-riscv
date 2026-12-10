@@ -71,12 +71,19 @@ module dispatch_tb;
 
   always #5 clk = ~clk;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+  dispatch dut (.*);
+`else
   dispatch #(
       .W(W),
       .ROB_ENTRIES(ROB_ENTRIES),
       .RS_INT_ENTRIES(RS_INT_ENTRIES),
       .RS_MEM_ENTRIES(RS_MEM_ENTRIES)
   ) dut (.*);
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   // ---------------------------------------------------------------------------
   // Checking

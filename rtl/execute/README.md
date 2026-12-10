@@ -158,6 +158,10 @@ testbench o coloca onde o pipeline sob teste o lê. Com `IMM_ONLY = 1` ele
 ainda **envenena** `src2` e `use_imm` (`~b` e `~use_imm`), então uma ALU que
 continuasse olhando para esses campos escolheria o valor errado e falharia.
 
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T=alu LEVEL=3`, sobre o run de `config-alu.json`, sintetizado com
+`IMM_ONLY = 0`; o pipeline I roda só no N1.
+
 ## `agu`
 
 Calcula `endereço = src1 + imm` e sinaliza exceção de desalinhamento. O acesso à memória em si pertence ao [[Memory]]. Mesma estrutura de registrador de saída, handshake e flush seletivo da ALU.
@@ -187,6 +191,8 @@ Calcula `endereço = src1 + imm` e sinaliza exceção de desalinhamento. O acess
 ### Teste
 
 `make test T=agu`. O monitor confere também o `resp_is_load`, o `resp_op`, o `resp_lsq_idx` e o `resp_color` de cada resposta, e o `resp_store_data` de cada store; os campos laterais mudam a cada requisição, para pegar uma resposta com campos de outra, e o caso de back-pressure confere que ficam estáveis enquanto a resposta está parada. Casos: aritmética do endereço (offset positivo e negativo), alinhamento por tamanho, causa load vs store, desalinhamento vindo de `base+imm`, back-pressure, flush com mais antigo (sobrevive) e mais novo (morre), e 200 operações aleatórias contra modelo com back-pressure.
+
+Níveis N2 e N3: `make test T=agu LEVEL=3`, sobre o run de `config-agu.json`.
 
 ## `branch_unit`
 

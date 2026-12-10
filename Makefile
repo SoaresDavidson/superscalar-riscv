@@ -70,6 +70,15 @@ LIBRELANE_RUN    := docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 LIBRELANE_CONFIGS := $(wildcard rtl/*/config*.json)
 LIBRELANE_STAMP   := $(shell date +%Y-%m-%d_%H-%M-%S)
 
+# Extra LibreLane options for librelane-run/%, and a suffix for the run tag so
+# runs of one config with different options do not collide. A sweep stops at
+# global routing and changes one value, e.g.
+#   make librelane-run/rtl/rename/config.json LIBRELANE_TAG=util25 \
+#     LIBRELANE_FLAGS='--to OpenROAD.GlobalRouting -c FP_CORE_UTIL=25'
+# then reads the "Final congestion report" in the run's globalrouting log.
+LIBRELANE_FLAGS ?=
+LIBRELANE_TAG   ?=
+
 .PHONY: test test-unit test-integration test-isa test-sram lint librelane librelane-image librelane-all librelane-status librelane-watch clean $(TESTS)
 .PHONY: $(LIBRELANE_CONFIGS:%=librelane-run/%)
 
@@ -88,15 +97,115 @@ test-isa: $(ISA_TESTS)
 # when the build fails.
 VSIM := verilator --binary --timing -j 0 -Wno-WIDTH -Irtl
 
-$(TESTS): %: %_tb.sv $(RTL) | $(BUILD)
+# Simulation levels, as in classes 03 and 04 of docs/multiplicador-aulas. N1
+# is the RTL on Verilator, always run. LEVEL=2 adds N2: the same testbench on
+# Icarus over the LibreLane netlist, with the functional cell models (no
+# delay). LEVEL=3 also adds N3: the netlist with the cell models that have
+# delays (specify blocks) and the SDF of the slowest corner, the one the STA
+# signs off. Only the tests in GATE_TESTS have N2 and N3.
+#
+# N3 runs without -ginterconnect (the class command has it): the cells get the
+# delays of the SDF (IOPATH), the wires none. Icarus 13 applies the INTERCONNECT
+# delays in the time unit of the testbench (100 ns, see below), not in the 1 ns
+# of the SDF: measured on fetch, the 0.291 ns wire from the clk port to the
+# clock tree became 29.1 ns at a 100 ns unit and 2.91 ns at 10 ns, and the
+# clock reached the flops after the testbench had read the outputs. The class
+# testbench ran at 1 ns, where the factor is 1. The wires are a few tens of ps
+# (a few hundred at most); their effect stays with the STA.
+#
+# The testbench is compiled with -DGATE: the netlist has no parameters, so the
+# DUT instance drops its #(...) there, and the testbench values must be the
+# synthesized ones. With -DUSE_SDF it annotates the SDF (`$sdf_annotate`), as
+# the class testbench does. The testbenches have no `timescale; Icarus runs
+# them at 100 ns per unit (+timescale+ in a command file), so every #1 step is
+# far longer than any path delay of the netlist (a few ns). N3 checks the logic
+# with the real delays, but on a 1 us clock (#5 per half period); setup at the
+# 50 ns target stays with the STA.
+LEVEL ?= 1
+ifeq ($(filter $(LEVEL),1 2 3),)
+$(error LEVEL must be 1, 2 or 3, not '$(LEVEL)')
+endif
+GATE_TESTS := PipeFifo completion decode dispatch agu alu fetch rs_int rs_mem data_mem \
+              load_buffer load_pipe store_buffer PRFRenameBundle core_isa
+
+# The sky130 cell models of the PDK version LibreLane uses (resolved.json of
+# any run), and the copy with delays: patch_sky130_delays.py of class 04,
+# without rewiring the ports (Icarus 13 needs only the specify fix).
+PDK_VERSION := 8afc8346a57fe1ab7934ba5a6056ea8b43078e71
+CELLS       := $(PDK_ROOT)/ciel/sky130/versions/$(PDK_VERSION)/sky130A/libs.ref/sky130_fd_sc_hd/verilog
+SPECIFY_LIB := $(BUILD)/sky130_fd_sc_hd__so_specify.v
+$(SPECIFY_LIB): scripts/patch_sky130_delays.py | $(BUILD)
+	python3 $< $(CELLS)/sky130_fd_sc_hd.v $@ --sem-religar > $@.log
+
+# The netlist of the newest run (the run folders end in a timestamp), and the
+# SDF next to it. A test whose netlist module is not the test name, or comes
+# from another config, sets NETLIST_<test>.
+newest  = $(lastword $(sort $(wildcard $(1))))
+NETLIST = $(or $(NETLIST_$@),$(call newest,rtl/*/runs/*/final/nl/$@.nl.v))
+SDF     = $(subst /nl/,/sdf/max_ss_100C_1v60/,$(NETLIST:.nl.v=__max_ss_100C_1v60.sdf))
+
+# Per test: GATE_FILES_<test> are extra sources (RTL the testbench instantiates
+# besides the DUT, models of macros), GATE_DEFS_<test> extra defines (-D...),
+# GATE_PARAMS_<test> the parameter sets to run, one parameter each, only ones
+# that leave the DUT as synthesized.
+NETLIST_data_mem     = $(call newest,rtl/memory/runs/*/final/nl/data_mem_sram.nl.v)
+GATE_FILES_data_mem  := rtl/memory/sky130/sky130_sram_2kbyte_1rw1r_32x512_8.v
+GATE_DEFS_data_mem   := -DDATA_MEM_SRAM
+GATE_PARAMS_data_mem := $(PARAMS_data_mem)
+GATE_FILES_load_pipe  := rtl/memory/data_mem.sv
+GATE_PARAMS_load_pipe := $(PARAMS_load_pipe)
+# PRFRenameBundle_tb uses 37 PRF entries and 2 write ports, not the 64 and 1 of
+# rtl/rename/config.json: config-tb.json synthesizes PRFRename with its values.
+NETLIST_PRFRenameBundle = $(call newest,rtl/rename/runs/config-tb_*/final/nl/PRFRename.nl.v)
+# The whole core: N2 only (N3 of 120 thousand cells takes hours), on four
+# short programs (hazards, store_memory, prog_sum_array, prog_memcpy), its
+# data memory in RTL. Without a finished run, the netlist of the synthesis
+# step: N2 checks only the logic, which synthesis already fixed.
+NETLIST_core_isa = $(or $(call newest,rtl/core/runs/*/final/nl/core.nl.v),\
+                        $(call newest,rtl/core/runs/*/*-yosys-synthesis/core.nl.v))
+GATE_FILES_core_isa  := rtl/memory/data_mem.sv
+GATE_PARAMS_core_isa := PROG=5 PROG=10 PROG=23 PROG=24
+# Tests without N3. The core: see above. data_mem: the SDF gives the SRAM
+# macro IOPATH delays, but its OpenRAM model has no specify block to take
+# them, and Icarus 13 aborts (NULL handle passed to vpi_scan).
+NO_N3 := core_isa data_mem
+
+# N2 and N3 of one test, for each set in GATE_PARAMS_<test>: compile with
+# iverilog, run with vvp in the build folder (the SDF log lands there), check
+# for PASS. $(1) = 2 or 3, $(2) = the iverilog options of that level.
+# File order matters. The testbench comes before any `timescale, so it takes
+# the default of timescale.cf (100 ns). The netlist comes after the cell
+# libraries, so it inherits their `timescale 1ns/1ps, the unit of the SDF.
+define gate_sim
+set -e; [ -n "$(NETLIST)" ] || { echo "$@ N$(1): no LibreLane run has its netlist"; exit 1; }; \
+	for p in $(or $(GATE_PARAMS_$@),none); do \
+	  flag=$$( [ $$p = none ] || echo "-P$@_tb.$$p" ); \
+	  name="$@ N$(1)$$( [ $$p = none ] || echo " ($$p)")"; \
+	  dir=$(BUILD)/$@_n$(1)_$$(echo $$p | tr '=' '_'); mkdir -p $$dir; \
+	  echo '+timescale+100ns/1ps' > $$dir/timescale.cf; \
+	  iverilog -g2012 -c $$dir/timescale.cf -DGATE $(2) $(GATE_DEFS_$@) $$flag -s $@_tb -o $$dir/sim.vvp \
+	    $(PKGS) $< $(CELLS)/primitives.v $(if $(filter 3,$(1)),$(SPECIFY_LIB),$(CELLS)/sky130_fd_sc_hd.v) \
+	    $(NETLIST) $(GATE_FILES_$@) > $$dir.log 2>&1 \
+	    || { grep -v warning $$dir.log | head -20; echo "$$name BUILD FAIL"; exit 1; }; \
+	  out=$$(cd $$dir && vvp -n sim.vvp 2>&1) || true; \
+	  echo "$$out" | grep -q PASS || { echo "$$out" | grep -v WARNING | tail -20; echo "$$name FAIL"; exit 1; }; \
+	  echo "$$name: $$(echo "$$out" | grep PASS | tail -1)"; \
+	done
+endef
+
+GATE = $(filter $@,$(GATE_TESTS))
+$(TESTS): %: %_tb.sv $(RTL) | $(BUILD) $(if $(filter 3,$(LEVEL)),$(SPECIFY_LIB))
 	@set -e; for p in $(or $(PARAMS_$@),none); do \
 	  flag=$$( [ $$p = none ] || echo "$$p" | tr ',' '\n' | sed 's/^/-G/' | tr '\n' ' ' ); \
 	  dir=$(BUILD)/$@_$$(echo $$p | tr ',=' '__'); \
 	  $(VSIM) --top-module $@_tb $$flag --Mdir $$dir -o sim $(RTL) $< > $$dir.log 2>&1 \
 	    || { cat $$dir.log; echo "$@ ($$p) BUILD FAIL"; exit 1; }; \
-	  out=$$($$dir/sim 2>&1) || true; echo "$$out"; \
-	  echo "$$out" | grep -q PASS || { echo "$@ ($$p) FAIL"; exit 1; }; \
+	  out=$$($$dir/sim 2>&1) || true; \
+	  echo "$$out" | grep -q PASS || { echo "$$out"; echo "$@ ($$p) FAIL"; exit 1; }; \
+	  echo "$@ N1$$( [ $$p = none ] || echo " ($$p)"): $$(echo "$$out" | grep PASS | tail -1)"; \
 	done
+	@$(if $(GATE),$(if $(filter 2 3,$(LEVEL)),$(call gate_sim,2,-DFUNCTIONAL -DUNIT_DELAY=#0)))
+	@$(if $(GATE),$(if $(filter 3,$(LEVEL)),$(if $(filter-out $(NO_N3),$@),$(call gate_sim,3,-gspecify -DUSE_SDF -DSDF_FILE='"$(CURDIR)/$(SDF)"'))))
 
 # data_mem_tb over data_mem_sram and the OpenRAM model of the sky130 SRAM
 # macro, copied into rtl/memory/sky130/ (patched for Icarus earlier, see its
@@ -139,9 +248,10 @@ librelane-all: $(LIBRELANE_CONFIGS:%=librelane-run/%)
 $(LIBRELANE_CONFIGS:%=librelane-run/%): librelane-run/%: librelane-image
 	@echo "librelane: $* started"
 	@$(LIBRELANE_RUN) -w /work $(LIBRELANE_IMAGE) librelane --hide-progress-bar \
-	  --run-tag $(basename $(notdir $*))_$(LIBRELANE_STAMP) /work/$* > /dev/null 2>&1 \
+	  --run-tag $(basename $(notdir $*))_$(LIBRELANE_STAMP)$(LIBRELANE_TAG:%=_%) $(LIBRELANE_FLAGS) \
+	  /work/$* > /dev/null 2>&1 \
 	  && echo "librelane: $* OK" \
-	  || { echo "librelane: $* FAIL, see $(dir $*)runs/$(basename $(notdir $*))_$(LIBRELANE_STAMP)/flow.log"; exit 1; }
+	  || { echo "librelane: $* FAIL, see $(dir $*)runs/$(basename $(notdir $*))_$(LIBRELANE_STAMP)$(LIBRELANE_TAG:%=_%)/flow.log"; exit 1; }
 
 # Progress of the latest run of each config: steps done and the current step.
 # A full Classic run of these configs creates 74 step folders (80 steps, 6

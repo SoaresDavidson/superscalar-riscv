@@ -31,7 +31,11 @@ module alu_tb #(
   logic     resp_ready;
   fu_resp_t resp;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+  alu dut (
+`else
   alu #(.IMM_ONLY(IMM_ONLY)) dut (
+`endif
     .clk        (clk),
     .reset      (reset),
     .flush      (flush),
@@ -43,6 +47,9 @@ module alu_tb #(
     .resp_ready (resp_ready),
     .resp       (resp)
   );
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   always #5 clk = ~clk;
 
