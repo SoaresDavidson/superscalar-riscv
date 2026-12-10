@@ -169,3 +169,6 @@ interface:
 - **L1 a L7, reserva nos buffers:** máscaras, índice e cor por slot, volta do
   índice (12 no store buffer, 16 no load buffer), cor através da volta,
   buffer cheio sem vazar tag, slots inválidos que não contam e flush.
+
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T=dispatch LEVEL=3`, sobre o run de `config.json`.

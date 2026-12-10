@@ -79,7 +79,14 @@ module store_buffer_tb;
 
   initial forever #5 clk = ~clk;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+  store_buffer dut (.*);
+`else
   store_buffer #(.W(W)) dut (.*);
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   // ---------------------------------------------------------------------------
   // Checking

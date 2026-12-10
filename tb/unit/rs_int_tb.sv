@@ -76,7 +76,14 @@ module rs_int_tb;
 
   initial forever #5 clk = ~clk;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+  rs_int dut (.*);
+`else
   rs_int #(.W(W), .ENTRIES(ENTRIES), .WB_N(WB_N)) dut (.*);
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   // ---------------------------------------------------------------------------
   // PRF model: every tag reads a distinct, recognisable value.

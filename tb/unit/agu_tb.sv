@@ -21,6 +21,9 @@ module agu_tb;
            .req_valid, .req_ready, .req, .req_lsq_idx, .req_color,
            .resp_valid, .resp_ready, .resp, .resp_is_load,
            .resp_store_data, .resp_op, .resp_lsq_idx, .resp_color);
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   always #5 clk = ~clk;
 

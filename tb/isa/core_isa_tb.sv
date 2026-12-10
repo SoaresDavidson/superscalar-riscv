@@ -30,7 +30,8 @@
 // the core goes after the trap (handler or halt) is not checked.
 module core_isa_tb #(
     parameter bit DEEP2   = 1'b0,
-    parameter int MEM_LAT = 1     // data memory read latency, >= 1
+    parameter int MEM_LAT = 1,    // data memory read latency, >= 1
+    parameter int PROG    = -1    // -1: every program; else only program PROG
 );
   import execute_pkg::*;
   import dispatch_pkg::*;
@@ -38,7 +39,16 @@ module core_isa_tb #(
 
   localparam int    W         = 3;
   localparam int    WB_N      = 4;   // register write-back buses of the core
+`ifdef GATE
+  // Gate level (make test T=core_isa LEVEL=2): the netlist is the core with
+  // its default parameters, RESET_PC = 0 among them. It has no internal
+  // buses, so the register values on the write-back buses and the load and
+  // store commits are not visible: only the commit order (rd of each commit)
+  // and the final data memory are checked.
+  localparam xlen_t RESET_PC  = '0;
+`else
   localparam xlen_t RESET_PC  = 64'h0000_4000;
+`endif
   localparam int    IMEM_N    = 8192;          // words: 0x0000 to 0x7FFF
   localparam xlen_t DBASE     = 64'h0000_8000; // data memory base
   localparam int    DMEM_N    = 1024;          // bytes
@@ -71,7 +81,11 @@ module core_isa_tb #(
   tag_t [W-1:0] commit_tag;
   logic         rob_empty;
 
+`ifdef GATE
+  core u_core (
+`else
   core #(.W(W), .RESET_PC(RESET_PC), .DEEP2(DEEP2)) u_core (
+`endif
       .clk, .reset,
       .imem_addr, .imem_rdata,
       .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
@@ -521,8 +535,10 @@ module core_isa_tb #(
       // One bus per register writer: ALU R, Branch Unit, load, ALU I
       // (decision 18 added the fourth). Snooping fewer than all of them
       // leaves val_by_tag at X for whatever the missed bus produced.
+`ifndef GATE
       for (int p = 0; p < WB_N; p++)
         if (u_core.wb_valid[p]) val_by_tag[u_core.wb_tag[p]] = u_core.wb_data[p];
+`endif
 
       for (int k = 0; k < W; k++) begin
         if (commit_valid[k] && !failed) begin
@@ -534,15 +550,19 @@ module core_isa_tb #(
             fail($sformatf("commit %0d: x%0d, esperado x%0d de %s",
                            n_commit_rd, commit_rd[k], exp_rd[n_commit_rd],
                            where(exp_tr[n_commit_rd])));
+`ifndef GATE
           else if (val_by_tag[commit_tag[k]] !== exp_val[n_commit_rd])
             fail($sformatf("commit %0d: x%0d = %h, esperado %h de %s",
                            n_commit_rd, commit_rd[k], val_by_tag[commit_tag[k]],
                            exp_val[n_commit_rd], where(exp_tr[n_commit_rd])));
+`endif
           else
             n_commit_rd++;
         end
+`ifndef GATE
         if (u_core.st_commit[k]) begin n_commit_st++; last_evt = cyc; end
         if (u_core.ld_commit[k]) begin n_commit_ld++; last_evt = cyc; end
+`endif
       end
       // A memory order violation is not a failure: the ROB flushes at the
       // store's commit and the load runs again (decision 17). The commit
@@ -578,6 +598,9 @@ module core_isa_tb #(
     dut_load();
     for (int k = 0; k < PRF_ENTRIES; k++) val_by_tag[k] = 'x;
     n_commit_rd = 0; n_commit_st = 0; n_commit_ld = 0;
+`ifdef GATE
+    n_commit_st = n_st; n_commit_ld = n_ld;   // not visible: see RESET_PC
+`endif
     failed = 1'b0; fail_msg = "";
     #1 reset = 1'b0;
     running  = 1'b1;
@@ -1026,32 +1049,36 @@ module core_isa_tb #(
   localparam string BAR  = "=========================================================";
   localparam string LINE = "---------------------------------------------------------";
 
+  localparam int T0 = (PROG < 0) ? 0 : PROG;       // programs run: T0 to T1
+  localparam int T1 = (PROG < 0) ? NT - 1 : PROG;
+  localparam int NR = T1 - T0 + 1;
+
   initial begin
     int n_ok, n_insn, cyc_start;
     $display("");
     $display("%s", BAR);
     $display(" Testbench core_isa  -  DEEP2 = %0d, MEM_LAT = %0d, W = %0d", DEEP2, MEM_LAT, W);
     $display("%s", BAR);
-    $display("    programas: %0d, cada um a partir do reset", NT);
+    $display("    programas: %0d, cada um a partir do reset", NR);
     $display("    travado depois de %0d ciclos sem commit; espera final de %0d ciclos", IDLE_MAX, DRAIN);
     $display("");
     $display("%s", LINE);
     cyc_start = cyc;
     n_insn    = 0;
-    for (int t = 0; t < NT; t++) begin
+    for (int t = T0; t <= T1; t++) begin
       run_test(t);
       n_insn += n_tr;
     end
     $display("%s", LINE);
 
     n_ok = 0;
-    for (int t = 0; t < NT; t++) if (res_ok[t]) n_ok++;
+    for (int t = T0; t <= T1; t++) if (res_ok[t]) n_ok++;
 
-    if (n_ok != NT) begin
+    if (n_ok != NR) begin
       $display("");
       $display(" Programas que falharam");
       $display("%s", LINE);
-      for (int t = 0; t < NT; t++)
+      for (int t = T0; t <= T1; t++)
         if (!res_ok[t]) begin
           $display("  %-22s %s", res_name[t], res_uses[t]);
           $display("  %-22s -> %s", "", res_msg[t]);
@@ -1061,16 +1088,16 @@ module core_isa_tb #(
     $display("");
     $display("%s", LINE);
     $display("  OK        : %0d", n_ok);
-    $display("  FALHA     : %0d", NT - n_ok);
+    $display("  FALHA     : %0d", NR - n_ok);
     $display("  instruções executadas pela referência: %0d", n_insn);
     $display("  ciclos, todos os programas: %0d", cyc - cyc_start);
-    if (n_ok == NT) $display("  RESULTADO : TODOS OS PROGRAMAS OK");
-    else            $display("  RESULTADO : %0d DE %0d PROGRAMAS FALHANDO", NT - n_ok, NT);
+    if (n_ok == NR) $display("  RESULTADO : TODOS OS PROGRAMAS OK");
+    else            $display("  RESULTADO : %0d DE %0d PROGRAMAS FALHANDO", NR - n_ok, NR);
     $display("%s", LINE);
     $display("");
 
-    if (n_ok != NT) $fatal(1, "core_isa_tb: %0d de %0d programas falharam", NT - n_ok, NT);
-    $display("PASS core_isa_tb DEEP2=%0d: %0d programas", DEEP2, NT);
+    if (n_ok != NR) $fatal(1, "core_isa_tb: %0d de %0d programas falharam", NR - n_ok, NR);
+    $display("PASS core_isa_tb DEEP2=%0d: %0d programas", DEEP2, NR);
     $finish;
   end
 

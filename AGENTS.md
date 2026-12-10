@@ -72,6 +72,12 @@ When code and wiki disagree, report it instead of silently picking one.
   Verilator (requires `verilator` and `g++`); `make test-unit` /
   `make test-integration` / `make test-isa` — one suite; `make test T=decode`
   — one test.
+- `make test LEVEL=2` / `LEVEL=3` — after N1, also N2 (the same testbench on
+  Icarus over the newest LibreLane netlist, no delays) and N3 (that netlist
+  with its SDF), for the tests in `GATE_TESTS`. Commands as in classes 03 and
+  04 of `docs/multiplicador-aulas/`; see the README section "Níveis de
+  simulação". Testbenches compile with `-DGATE` (the DUT instance drops its
+  `#(...)`) and annotate the SDF under `` `ifdef USE_SDF ``.
 - `make lint` — Verilator lint over all RTL (requires `verilator`).
 - `make test-sram` — `data_mem_tb` over `data_mem_sram` and the sky130 SRAM
   macro model (an OpenRAM copy in `rtl/memory/sky130/`, patched for Icarus earlier).

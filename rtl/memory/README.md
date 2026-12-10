@@ -280,3 +280,13 @@ forwarding com o `head` no meio do buffer, em que o store mais novo não é o de
 maior índice. Cinco mutações do RTL (flush que descarta o commit do mesmo
 ciclo, busca pelo mais antigo, busca pelo maior índice, cobertura sempre total,
 cor sem teste de validade) fazem o teste falhar.
+
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T="store_buffer load_buffer load_pipe data_mem" LEVEL=3`, cada um
+sobre o run do seu `config-*.json`. O `load_pipe_tb` roda a netlist do
+`load_pipe` com o `data_mem` em RTL. O `data_mem_tb` roda sobre a netlist do
+`data_mem_sram`, com o modelo da macro SRAM de `sky130/`, como no
+`make test-sram`. Os dois rodam nos três modos (`MODE` muda só o testbench).
+O `data_mem` fica só no N2: o SDF traz os atrasos `IOPATH` da macro SRAM, mas
+o modelo do OpenRAM não tem bloco `specify` para recebê-los, e o Icarus 13
+aborta (`NULL handle passed to vpi_scan`).

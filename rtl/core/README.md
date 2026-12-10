@@ -185,3 +185,15 @@ A suíte falha de propósito enquanto faltar RTL, por isso fica fora do
 Para `ECALL` e `EBREAK`, a suíte só exige o que o RV64I fixa: nem a instrução
 nem as seguintes fazem commit. Para onde o core vai depois do trap (handler ou
 parada) depende da decisão 10, que está em aberto, e não é conferido.
+
+O core tem o nível N2 (netlist do LibreLane com as células sem atraso; ver o
+[README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)) e não o N3, que levaria horas com 120 mil células:
+`make test T=core_isa LEVEL=2` roda quatro programas curtos do `core_isa_tb`
+(`hazards`, `store_memory`, `prog_sum_array` e `prog_memcpy`) sobre a netlist,
+com `RESET_PC = 0`, o valor padrão com que ela foi sintetizada. Sem os
+barramentos internos, o testbench confere a ordem dos commits (o `rd` de cada
+um) e a memória de dados no fim, mas não os valores dos registradores nem a
+contagem de loads e stores. Sem um run terminado, o N2 usa a netlist da etapa
+de síntese. Enquanto o N1 do `core_isa` falhar em `ecall` e `ebreak`, o `make`
+para antes do N2; limite o N1 a um programa que passa:
+`make test T=core_isa LEVEL=2 PARAMS_core_isa=PROG=23`.

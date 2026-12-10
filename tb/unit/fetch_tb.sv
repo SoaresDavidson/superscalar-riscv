@@ -24,14 +24,30 @@ module fetch_tb;
   logic [31:0] imem [MEM_WORDS];
   int checks = 0;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+  fetch dut (.*);
+`else
   fetch #(.WIDTH(WIDTH)) dut (.*);
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   always #5 clk = ~clk;
 
   // Synchronous instruction memory, one read port per slot: the instruction
   // arrives one cycle after its address (spec, "Memória de instruções").
   for (genvar g = 0; g < WIDTH; g++) begin : g_imem
+`ifdef USE_SDF
+    // N3: the memory answers 10 ns after the edge (#0.1 at the 100 ns unit of
+    // the gate-level run), the input delay the STA assumes. Changing the
+    // input at the edge itself would beat the clock to the DUT's flops, which
+    // gets there later through the clock tree: a hold violation of the
+    // testbench, not of the circuit.
+    always @(posedge clk) imem_rdata[g] <= #0.1 imem[imem_addr[g][9:2]];
+`else
     always_ff @(posedge clk) imem_rdata[g] <= imem[imem_addr[g][9:2]];
+`endif
   end
 
   localparam logic [XLEN-1:0] BUNDLE = XLEN'(4 * WIDTH);  // bytes per bundle

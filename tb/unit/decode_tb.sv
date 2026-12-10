@@ -49,7 +49,14 @@ module decode_tb;
   logic [XLEN-1:0]                 redirect_pc;
   logic [WIDTH-1:0]                out_slot_kill;
 
+`ifdef GATE  // the netlist has no parameters: it was synthesized with these values
+  decode dut (.*);
+`else
   decode #(.WIDTH(WIDTH)) dut (.*);   // XLEN comes from the package
+`endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   // --- clock, watchdog, bookkeeping ----------------------------------------
 

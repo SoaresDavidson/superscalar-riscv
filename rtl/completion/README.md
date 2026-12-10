@@ -139,3 +139,6 @@ interface ou a ligação:
   duas ALUs no mesmo ciclo (o ponto da decisão 18), as cinco fontes de uma vez
   com payloads distintos, tag 0 e exceção na ALU I, e o flush matando as duas.
 - **R, aleatório:** 3000 ciclos com flush aleatório, contra as regras.
+
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T=completion LEVEL=3`, sobre o run de `config.json`.

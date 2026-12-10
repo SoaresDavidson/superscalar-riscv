@@ -62,6 +62,9 @@ module data_mem_tb;
   localparam bit SRAM = 1'b0;
   data_mem #(.LAT(LAT), .STALL_PCT(STALL_PCT)) dut (.*);
 `endif
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
   // ---------------------------------------------------------------------------
   // Checking

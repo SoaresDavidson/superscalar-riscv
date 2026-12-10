@@ -126,12 +126,34 @@ module load_pipe_tb;
       .rd_valid, .rd_ready, .rd_addr, .rd_resp_valid, .rd_resp_data,
       .lsu_resp_valid, .lsu_resp_ready, .lsu_resp
   );
+`ifdef USE_SDF  // N3: delays of the LibreLane netlist (make test LEVEL=3)
+  initial $sdf_annotate(`SDF_FILE, dut, , "sdf_annotate.log", "MAXIMUM");
+`endif
 
+`ifdef USE_SDF
+  // N3: the memory answers 10 ns after the edge (#0.1 at the 100 ns unit of
+  // the gate-level run), the input delay the STA assumes. Changing the DUT's
+  // inputs at the edge itself would beat the clock to its flops, which gets
+  // there later through the clock tree: a hold violation of the testbench,
+  // not of the circuit.
+  logic  mem_rd_ready, mem_rd_resp_valid;
+  xlen_t mem_rd_resp_data;
+  assign #0.1 rd_ready      = mem_rd_ready;
+  assign #0.1 rd_resp_valid = mem_rd_resp_valid;
+  assign #0.1 rd_resp_data  = mem_rd_resp_data;
+  data_mem #(.LAT(LAT), .STALL_PCT(STALL_PCT)) u_mem (
+      .clk, .reset,
+      .rd_valid, .rd_ready(mem_rd_ready), .rd_addr,
+      .rd_resp_valid(mem_rd_resp_valid), .rd_resp_data(mem_rd_resp_data),
+      .wr_valid, .wr_ready, .wr
+  );
+`else
   data_mem #(.LAT(LAT), .STALL_PCT(STALL_PCT)) u_mem (
       .clk, .reset,
       .rd_valid, .rd_ready, .rd_addr, .rd_resp_valid, .rd_resp_data,
       .wr_valid, .wr_ready, .wr
   );
+`endif
 
   // ---------------------------------------------------------------------------
   // Checking

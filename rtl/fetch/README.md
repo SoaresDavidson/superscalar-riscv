@@ -142,3 +142,7 @@ make lint
 
 A descrição de cada caso está na especificação, em "Casos de teste
 obrigatórios".
+
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T=fetch LEVEL=3`, sobre o run de `config.json`. A netlist tem
+`WIDTH = 3`; as outras larguras rodam só no N1.

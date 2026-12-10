@@ -131,3 +131,10 @@ or a struct field read back like `!u.illegal` — makes Icarus print
 vector. Behavior stays correct, unlike the other `sorry:` cases, but every
 such read is hoisted into a continuous `assign` here so a real `sorry:` is not
 lost in the noise. A **variable** select inside `always_*` is fine.
+
+## Gate-level simulation (N2 and N3)
+
+`make test T=decode LEVEL=3` also runs `decode_tb` on the LibreLane netlist of
+`config.json`, without delays (N2) and with its SDF (N3); see the
+[root README](../../README.md#níveis-de-simulação-n1-n2-e-n3). The netlist has
+`WIDTH = 3`; the other widths run at N1 only.

@@ -169,3 +169,10 @@ make test T="PRFRename PRFRenameBundle"
 
 `PRFRename_tb` usa `W = 1`; `PRFRenameBundle_tb` usa `W = 3`, `WB_N = 2` e
 `READ_N = 6` e cobre as portas de leitura.
+
+Níveis N2 e N3 (netlist do LibreLane sem atraso e com o SDF; ver o [README da raiz](../../README.md#níveis-de-simulação-n1-n2-e-n3)):
+`make test T=PRFRenameBundle LEVEL=3`. A netlist vem de `config-tb.json`, que
+sintetiza o `PRFRename` com `ENTRIES = 37` e `WB_N = 2`, os valores do
+`PRFRenameBundle_tb` (o `config.json` usa os padrões, 64 e 1). O
+`PRFRename_tb` roda só no N1: seus conjuntos de parâmetros não batem com
+nenhuma netlist.
