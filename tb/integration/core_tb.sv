@@ -90,8 +90,7 @@ module core_tb #(
   logic       dmem_rd_valid, dmem_rd_ready, dmem_rd_resp_valid;
   xlen_t      dmem_rd_addr, dmem_rd_resp_data;
   logic       dmem_wr_valid, dmem_wr_ready;
-  xlen_t      dmem_wr_addr, dmem_wr_data;
-  logic [7:0] dmem_wr_strb;
+  dmem_wr_t   dmem_wr;
 
   logic [W-1:0] commit_valid;
   reg_t [W-1:0] commit_rd;
@@ -103,7 +102,7 @@ module core_tb #(
       .imem_addr, .imem_rdata,
       .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
       .dmem_rd_resp_valid, .dmem_rd_resp_data,
-      .dmem_wr_valid, .dmem_wr_ready, .dmem_wr_addr, .dmem_wr_data, .dmem_wr_strb,
+      .dmem_wr_valid, .dmem_wr_ready, .dmem_wr,
       .commit_valid, .commit_rd, .commit_tag, .rob_empty
   );
 
@@ -116,9 +115,7 @@ module core_tb #(
       .rd_resp_data  (dmem_rd_resp_data),
       .wr_valid      (dmem_wr_valid),
       .wr_ready      (dmem_wr_ready),
-      .wr_addr       (dmem_wr_addr),
-      .wr_data       (dmem_wr_data),
-      .wr_strb       (dmem_wr_strb)
+      .wr            (dmem_wr)
   );
 
   // ---------------------------------------------------------------------------
@@ -322,7 +319,7 @@ module core_tb #(
           if (u_core.be_redirect_pc !== MTVEC)
             $fatal(1, "flush redireciona para %h, esperado mtvec %h ou %h (SD + 4)",
                    u_core.be_redirect_pc, MTVEC, RESET_PC + 64'(4 * (viol_sd + 1)));
-          if (rd_out > 0 || u_core.u_load_pipe.e2_valid) seen_flush_rd = 1'b1;
+          if (rd_out > 0 || u_core.u_load_pipe.e2.valid) seen_flush_rd = 1'b1;
         end
       end
 
@@ -344,7 +341,7 @@ module core_tb #(
       end
 
       rd_out = rd_out + int'(dmem_rd_valid && dmem_rd_ready) - int'(dmem_rd_resp_valid);
-      if (u_core.ex_valid && u_core.ex_fw_full) n_fwd++;
+      if (u_core.ex_valid && u_core.ex.fw.full) n_fwd++;
       if (u_core.reissue_valid && u_core.reissue_ready) n_reissue++;
       if (u_core.sb_free == '0) seen_sb_full = 1'b1;
       if (u_core.lb_free == '0) seen_lb_full = 1'b1;

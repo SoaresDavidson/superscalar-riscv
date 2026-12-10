@@ -34,14 +34,13 @@ module data_mem_sram
 
     input  logic       wr_valid,
     output logic       wr_ready,
-    input  xlen_t      wr_addr,
-    input  xlen_t      wr_data,
-    input  logic [7:0] wr_strb
+    input  dmem_wr_t   wr
 );
+
 
   logic [8:0] rd_i, wr_i;
   assign rd_i = 9'(dw_of(rd_addr));
-  assign wr_i = 9'(dw_of(wr_addr));
+  assign wr_i = 9'(dw_of(wr.addr));
 
   logic rd_go, wr_go;
   assign rd_ready = 1'b1;
@@ -65,9 +64,9 @@ module data_mem_sram
         .clk0  (clk),
         .csb0  (!wr_go),
         .web0  (1'b0),
-        .wmask0(wr_strb[4*h +: 4]),
+        .wmask0(wr.strb[4*h +: 4]),
         .addr0 (wr_i),
-        .din0  (wr_data[32*h +: 32]),
+        .din0  (wr.data[32*h +: 32]),
         .dout0 (unused_dout0),
         .clk1  (clk),
         .csb1  (!rd_go),

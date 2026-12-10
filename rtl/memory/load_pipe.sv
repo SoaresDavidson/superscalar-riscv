@@ -21,17 +21,17 @@
 // answers (the memory ignores the flush); the drop bit discards that answer
 // and holds new reads until it arrives.
 module load_pipe
-  import execute_pkg::*;
-  import memory_pkg::*;
+    import execute_pkg::*;
+    import memory_pkg::*;
 (
-    input  logic     clk,
-    input  logic     reset,
-    input  logic     flush,
+    input logic clk,
+    input logic reset,
+    input logic flush,
 
     // AGU, with a load
     input  logic     agu_valid,
     output logic     agu_ready,
-    input  fu_resp_t agu_resp,       // address in result; dst_tag, age, exception
+    input  fu_resp_t agu_resp,     // address in result; dst_tag, age, exception
     input  exec_op_t agu_op,
     input  lsq_idx_t agu_lsq_idx,
     input  sb_ptr_t  agu_color,
@@ -39,40 +39,22 @@ module load_pipe
     // Reissue (load buffer)
     input  logic     reissue_valid,
     output logic     reissue_ready,
-    input  lsq_idx_t reissue_idx,
-    input  xlen_t    reissue_addr,
-    input  exec_op_t reissue_op,
-    input  sb_ptr_t  reissue_color,
-    input  tag_t     reissue_dst_tag,
-    input  age_t     reissue_age,
+    input  ld_info_t reissue,
 
     // Store buffer search
-    output xlen_t    fw_addr,
-    output exec_op_t fw_op,
-    output sb_ptr_t  fw_color,
-    input  logic     fw_match,
-    input  logic     fw_full,
-    input  xlen_t    fw_data,
-    input  sb_ptr_t  fw_idx,
+    output fw_req_t  fw_req,
+    input  fw_resp_t fw_resp,
 
     // Load buffer: the load accepted this cycle and the search answer for it
-    output logic     ex_valid,
-    output lsq_idx_t ex_idx,
-    output xlen_t    ex_addr,
-    output exec_op_t ex_op,
-    output sb_ptr_t  ex_color,
-    output tag_t     ex_dst_tag,
-    output age_t     ex_age,
-    output logic     ex_fw_match,
-    output logic     ex_fw_full,
-    output sb_ptr_t  ex_fw_idx,
+    output logic   ex_valid,
+    output ld_ex_t ex,
 
     // Data memory: read port
-    output logic     rd_valid,
-    input  logic     rd_ready,
-    output xlen_t    rd_addr,        // aligned to 8 bytes
-    input  logic     rd_resp_valid,
-    input  xlen_t    rd_resp_data,
+    output logic  rd_valid,
+    input  logic  rd_ready,
+    output xlen_t rd_addr,        // aligned to 8 bytes
+    input  logic  rd_resp_valid,
+    input  xlen_t rd_resp_data,
 
     // Completion
     output logic     lsu_resp_valid,
@@ -80,150 +62,127 @@ module load_pipe
     output fu_resp_t lsu_resp
 );
 
-  // ---------------------------------------------------------------------------
-  // E1: source
-  // ---------------------------------------------------------------------------
-  // Fields of the AGU response, read once (Icarus: no struct field read inside
-  // an always_* block).
-  xlen_t agu_addr;
-  tag_t  agu_tag;
-  age_t  agu_age;
-  logic  agu_exc;
-  assign agu_addr = agu_resp.result;
-  assign agu_tag  = agu_resp.dst_tag;
-  assign agu_age  = agu_resp.age;
-  assign agu_exc  = agu_resp.exception;
+    // ---------------------------------------------------------------------------
+    // E1: source
+    // ---------------------------------------------------------------------------
+    logic unused_resp;  // fields of the AGU response the load path does not need
+    assign unused_resp = &{1'b0, agu_resp.wr_en, agu_resp.cause};
 
-  logic unused_resp;   // fields of the AGU response the load path does not need
-  assign unused_resp = &{1'b0, agu_resp.wr_en, agu_resp.cause};
+    logic agu_cand;  // an AGU load that takes the path (no exception)
+    logic pick_reissue;  // the reissued load goes this cycle
+    assign agu_cand     = agu_valid && !agu_resp.exception;
+    assign pick_reissue = reissue_valid && (!agu_cand || age_is_younger(agu_resp.age, reissue.age));
 
-  logic agu_cand;       // an AGU load that takes the path (no exception)
-  logic pick_reissue;   // the reissued load goes this cycle
-  assign agu_cand     = agu_valid && !agu_exc;
-  assign pick_reissue = reissue_valid && (!agu_cand || age_is_younger(agu_age, reissue_age));
+    ld_info_t agu_ld;  // the AGU's load, in the reissue's format
+    assign agu_ld = '{
+            idx: agu_lsq_idx,
+            addr: agu_resp.result,
+            op: agu_op,
+            color: agu_color,
+            dst_tag: agu_resp.dst_tag,
+            age: agu_resp.age
+        };
 
-  // The load in E1 this cycle: the reissued one or the AGU's, whichever
-  // pick_reissue chose. The rest of E1 reads only these.
-  logic     e1_valid;
-  lsq_idx_t e1_idx;
-  xlen_t    e1_addr;
-  exec_op_t e1_op;
-  sb_ptr_t  e1_color;
-  tag_t     e1_tag;
-  age_t     e1_age;
-  assign e1_valid = (agu_cand || reissue_valid) && !flush;
-  assign e1_idx   = pick_reissue ? reissue_idx     : agu_lsq_idx;
-  assign e1_addr  = pick_reissue ? reissue_addr    : agu_addr;
-  assign e1_op    = exec_op_t'(pick_reissue ? reissue_op : agu_op);
-  assign e1_color = pick_reissue ? reissue_color   : agu_color;
-  assign e1_tag   = pick_reissue ? reissue_dst_tag : agu_tag;
-  assign e1_age   = pick_reissue ? reissue_age     : agu_age;
+    // The load in E1 this cycle: the reissued one or the AGU's, whichever
+    // pick_reissue chose. The rest of E1 reads only these.
+    logic     e1_valid;
+    ld_info_t e1;
+    assign e1_valid = (agu_cand || reissue_valid) && !flush;
+    assign e1       = pick_reissue ? reissue : agu_ld;
 
-  assign fw_addr  = e1_addr;
-  assign fw_op    = e1_op;
-  assign fw_color = e1_color;
+    assign fw_req   = '{addr: e1.addr, op: e1.op, color: e1.color};
 
-  // ---------------------------------------------------------------------------
-  // E2 state
-  // ---------------------------------------------------------------------------
-  logic       e2_valid;
-  logic       e2_have;   // the data is in e2_data (forwarded, or kept from the memory)
-  xlen_t      e2_data;   // doubleword with the bytes in place
-  exec_op_t   e2_op;
-  logic [2:0] e2_off;
-  tag_t       e2_tag;
-  age_t       e2_age;
-  logic       drop;      // a read accepted before a flush has not answered yet
+    // ---------------------------------------------------------------------------
+    // E2 state
+    // ---------------------------------------------------------------------------
+    typedef struct packed {
+        logic       valid;
+        logic       have;     // the data is in data (forwarded, or kept from the memory)
+        xlen_t      data;     // doubleword with the bytes in place
+        exec_op_t   op;
+        logic [2:0] off;      // byte offset of the load in the doubleword
+        tag_t       dst_tag;
+        age_t       age;
+    } e2_t;
 
-  logic mem_ans;   // a memory answer for the load in E2
-  assign mem_ans = rd_resp_valid && !drop;
+    e2_t  e2;
+    logic drop;  // a read accepted before a flush has not answered yet
 
-  assign lsu_resp_valid = e2_valid && (e2_have || mem_ans) && !flush;
+    logic mem_ans;  // a memory answer for the load in E2
+    assign mem_ans = rd_resp_valid && !drop;
 
-  logic e2_free;   // E2 can take a load at this edge
-  assign e2_free = !e2_valid || (lsu_resp_valid && lsu_resp_ready);
+    assign lsu_resp_valid = e2.valid && (e2.have || mem_ans) && !flush;
 
-  // ---------------------------------------------------------------------------
-  // E1: decision and accept
-  // ---------------------------------------------------------------------------
-  logic partial, read_ok, accept;
-  assign partial  = fw_match && !fw_full;
-  assign read_ok  = !drop || rd_resp_valid;   // the dropped answer leaves this cycle
-  assign rd_valid = e1_valid && !fw_match && e2_free && read_ok;
-  assign rd_addr  = {dw_of(e1_addr), 3'b000};
-  assign accept   = e1_valid && (partial || (fw_full && e2_free) || (rd_valid && rd_ready));
+    logic e2_free;  // E2 can take a load at this edge
+    assign e2_free = !e2.valid || (lsu_resp_valid && lsu_resp_ready);
 
-  assign agu_ready = (agu_valid && agu_exc) || (accept && !pick_reissue);
-  assign reissue_ready  = accept && pick_reissue;
+    // ---------------------------------------------------------------------------
+    // E1: decision and accept
+    // ---------------------------------------------------------------------------
+    logic partial, read_ok, accept;
+    assign partial       = fw_resp.match && !fw_resp.full;
+    assign read_ok       = !drop || rd_resp_valid;  // the dropped answer leaves this cycle
+    assign rd_valid      = e1_valid && !fw_resp.match && e2_free && read_ok;
+    assign rd_addr       = {dw_of(e1.addr), 3'b000};
+    assign accept        = e1_valid && (partial || (fw_resp.full && e2_free) || (rd_valid && rd_ready));
 
-  assign ex_valid    = accept;
-  assign ex_idx      = e1_idx;
-  assign ex_addr     = e1_addr;
-  assign ex_op       = e1_op;
-  assign ex_color    = e1_color;
-  assign ex_dst_tag  = e1_tag;
-  assign ex_age      = e1_age;
-  assign ex_fw_match = fw_match;
-  assign ex_fw_full  = fw_full;
-  assign ex_fw_idx   = fw_idx;
+    assign agu_ready     = (agu_valid && agu_resp.exception) || (accept && !pick_reissue);
+    assign reissue_ready = accept && pick_reissue;
 
-  // ---------------------------------------------------------------------------
-  // E2: response. A load to x0 has dst_tag 0, which the completion never
-  // writes back, so wr_en is always 1 here.
-  // ---------------------------------------------------------------------------
-  // The extraction runs in a continuous assign: inside always_comb its
-  // constant selects would trip Icarus ("sorry: constant selects").
-  xlen_t word, result;
-  assign word   = e2_have ? e2_data : rd_resp_data;
-  assign result = load_extract(e2_op, e2_off, word);
+    assign ex_valid      = accept;
+    assign ex            = '{ld: e1, fw: fw_resp};
 
-  always_comb begin
-    lsu_resp           = '0;
-    lsu_resp.result    = result;
-    lsu_resp.dst_tag   = e2_tag;
-    lsu_resp.wr_en     = 1'b1;
-    lsu_resp.age       = e2_age;
-    lsu_resp.exception = 1'b0;
-    lsu_resp.cause     = CAUSE_NONE;
-  end
+    // ---------------------------------------------------------------------------
+    // E2: response. A load to x0 has dst_tag 0, which the completion never
+    // writes back, so wr_en is always 1 here.
+    // ---------------------------------------------------------------------------
+    xlen_t word;
+    assign word = e2.have ? e2.data : rd_resp_data;
 
-  logic [2:0] e1_off;
-  assign e1_off = e1_addr[2:0];
+    assign lsu_resp = '{
+            result: load_extract(e2.op, e2.off, word),
+            dst_tag: e2.dst_tag,
+            wr_en: 1'b1,
+            age: e2.age,
+            exception: 1'b0,
+            cause: CAUSE_NONE
+        };
 
-  always_ff @(posedge clk) begin
-    if (reset) begin
-      e2_valid <= 1'b0;
-      e2_have  <= 1'b0;
-      drop     <= 1'b0;
-    end else if (flush) begin
-      // The read of the load in E2 has not answered: drop its answer later.
-      drop     <= (drop && !rd_resp_valid) || (e2_valid && !e2_have && !rd_resp_valid);
-      e2_valid <= 1'b0;
-      e2_have  <= 1'b0;
-    end else begin
-      if (drop && rd_resp_valid) drop <= 1'b0;
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            e2.valid <= 1'b0;
+            e2.have  <= 1'b0;
+            drop     <= 1'b0;
+        end else if (flush) begin
+            // The read of the load in E2 has not answered: drop its answer later.
+            drop     <= (drop && !rd_resp_valid) || (e2.valid && !e2.have && !rd_resp_valid);
+            e2.valid <= 1'b0;
+            e2.have  <= 1'b0;
+        end else begin
+            if (drop && rd_resp_valid) drop <= 1'b0;
 
-      // Keep a memory answer the completion did not take.
-      if (e2_valid && !e2_have && mem_ans) begin
-        e2_have <= 1'b1;
-        e2_data <= rd_resp_data;
-      end
-      if (lsu_resp_valid && lsu_resp_ready) begin
-        e2_valid <= 1'b0;
-        e2_have  <= 1'b0;
-      end
+            // Keep a memory answer the completion did not take.
+            if (e2.valid && !e2.have && mem_ans) begin
+                e2.have <= 1'b1;
+                e2.data <= rd_resp_data;
+            end
+            if (lsu_resp_valid && lsu_resp_ready) begin
+                e2.valid <= 1'b0;
+                e2.have  <= 1'b0;
+            end
 
-      // A load that reads or is forwarded takes E2.
-      if (accept && !partial) begin
-        e2_valid <= 1'b1;
-        e2_have  <= fw_full;
-        e2_data  <= fw_data;
-        e2_op    <= e1_op;
-        e2_off   <= e1_off;
-        e2_tag   <= e1_tag;
-        e2_age   <= e1_age;
-      end
+            // A load that reads or is forwarded takes E2.
+            if (accept && !partial)
+                e2 <= '{
+                    valid: 1'b1,
+                    have: fw_resp.full,
+                    data: fw_resp.data,
+                    op: e1.op,
+                    off: e1.addr[2:0],
+                    dst_tag: e1.dst_tag,
+                    age: e1.age
+                };
+        end
     end
-  end
 
 endmodule

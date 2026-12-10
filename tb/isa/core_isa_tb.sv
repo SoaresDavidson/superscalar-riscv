@@ -34,6 +34,7 @@ module core_isa_tb #(
 );
   import execute_pkg::*;
   import dispatch_pkg::*;
+  import memory_pkg::*;
 
   localparam int    W         = 3;
   localparam int    WB_N      = 4;   // register write-back buses of the core
@@ -63,8 +64,7 @@ module core_isa_tb #(
   logic       dmem_rd_valid, dmem_rd_ready, dmem_rd_resp_valid;
   xlen_t      dmem_rd_addr, dmem_rd_resp_data;
   logic       dmem_wr_valid, dmem_wr_ready;
-  xlen_t      dmem_wr_addr, dmem_wr_data;
-  logic [7:0] dmem_wr_strb;
+  dmem_wr_t   dmem_wr;
 
   logic [W-1:0] commit_valid;
   reg_t [W-1:0] commit_rd;
@@ -76,7 +76,7 @@ module core_isa_tb #(
       .imem_addr, .imem_rdata,
       .dmem_rd_valid, .dmem_rd_ready, .dmem_rd_addr,
       .dmem_rd_resp_valid, .dmem_rd_resp_data,
-      .dmem_wr_valid, .dmem_wr_ready, .dmem_wr_addr, .dmem_wr_data, .dmem_wr_strb,
+      .dmem_wr_valid, .dmem_wr_ready, .dmem_wr,
       .commit_valid, .commit_rd, .commit_tag, .rob_empty
   );
 
@@ -92,9 +92,7 @@ module core_isa_tb #(
       .rd_resp_data  (dmem_rd_resp_data),
       .wr_valid      (dmem_wr_valid),
       .wr_ready      (dmem_wr_ready),
-      .wr_addr       (dmem_wr_addr),
-      .wr_data       (dmem_wr_data),
-      .wr_strb       (dmem_wr_strb)
+      .wr            (dmem_wr)
   );
 
   // ---------------------------------------------------------------------------

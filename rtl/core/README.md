@@ -58,7 +58,7 @@ leitura vem do `load_pipe`; a escrita, do `store_buffer`.
 | `dmem_rd_valid`, `dmem_rd_addr` | saída | pedido de leitura, endereço alinhado em 8 bytes |
 | `dmem_rd_ready` | entrada | a memória aceita a leitura |
 | `dmem_rd_resp_valid`, `dmem_rd_resp_data` | entrada | a palavra lida, L ciclos depois do aceite |
-| `dmem_wr_valid`, `dmem_wr_addr`, `dmem_wr_data`, `dmem_wr_strb` | saída | escrita de um store que saiu do store buffer |
+| `dmem_wr_valid`, `dmem_wr` (`dmem_wr_t`: `addr`, `data`, `strb`, do `memory_pkg`) | saída | escrita de um store que saiu do store buffer |
 | `dmem_wr_ready` | entrada | a memória aceita a escrita |
 
 ### Violação de ordem de memória

@@ -8,13 +8,26 @@ fora, nas portas `dmem_*` do `core` (`rtl/core/README.md`).
 
 ## `memory_pkg`
 
+Structs que trafegam entre os blocos do Memory. Cada um é só a carga útil:
+`valid`/`ready` continuam portas separadas, como no `fu_resp_t`.
+
+| Tipo | Campos | Liga |
+|---|---|---|
+| `ld_info_t` | `idx`, `addr`, `op`, `color`, `dst_tag`, `age` | `load_buffer` → `load_pipe` (reemissão) |
+| `fw_req_t` | `addr`, `op`, `color` | `load_pipe` → `store_buffer` (busca) |
+| `fw_resp_t` | `match`, `full`, `data`, `idx` | `store_buffer` → `load_pipe` (resposta, combinacional) |
+| `ld_ex_t` | `ld` (`ld_info_t`), `fw` (`fw_resp_t`) | `load_pipe` → `load_buffer`; o `load_buffer` não lê `fw.data` |
+| `st_chk_t` | `addr`, `op`, `age` | store que saiu da AGU → `load_buffer` (violação); o `core` monta a partir do `agu_resp` |
+| `dmem_wr_t` | `addr`, `data`, `strb` | `store_buffer` → `data_mem`/`data_mem_sram`, pelas portas `dmem_wr*` do `core` |
+
 Funções usadas pelos blocos do Memory, escritas uma vez: `byte_mask` (bytes da
 palavra que um acesso toca), `lane` (dado deslocado para esses bytes), `dw_of`
 (número da palavra de 64 bits), `load_extract` (resultado do load a partir da
 palavra: desloca, corta pelo tamanho e estende o sinal ou completa com zeros)
 e, por tipo de ponteiro, `sb_ptr_idx`/
 `sb_ptr_dist` e `lb_ptr_idx`/`lb_ptr_dist` (índice sem o bit de volta e
-distância entre dois ponteiros). Tipos e tamanhos continuam no `execute_pkg`.
+distância entre dois ponteiros). Os tipos básicos (`sb_ptr_t`, `lsq_idx_t`,
+...) e os tamanhos continuam no `execute_pkg`.
 
 ## `store_buffer`
 
@@ -41,9 +54,9 @@ ponteiros contam o índice módulo 12 e têm um bit de volta (`sb_ptr_add`,
 | Dispatch | `sb_alloc[W]` (entrada); `sb_free`, `sb_tail` (saída) |
 | AGU (store) | `st_valid`, `st_resp`, `st_data`, `st_op`, `st_idx` (entrada) |
 | ROB | `st_commit[W]` (entrada); `lsu_ready` (saída, sempre 1) |
-| Memória de dados | `wr_valid`, `wr_addr`, `wr_data`, `wr_strb` (saída); `wr_ready` (entrada) |
+| Memória de dados | `wr_valid`, `wr` (`dmem_wr_t`) (saída); `wr_ready` (entrada) |
 | Load buffer | `ret_valid`, `ret_idx` (saída): o store que saiu no ciclo |
-| Busca do load | `fw_addr`, `fw_op`, `fw_color` (entrada); `fw_match`, `fw_full`, `fw_data`, `fw_idx` (saída, combinacional) |
+| Busca do load | `fw_req` (`fw_req_t`, entrada); `fw_resp` (`fw_resp_t`, saída, combinacional) |
 | `fence` | `sb_empty` (saída) |
 
 ### Garantias
@@ -54,16 +67,27 @@ ponteiros contam o índice módulo 12 e têm um bit de volta (`sb_ptr_add`,
 - O commit só move o ponteiro `commit_ptr`; a escrita na memória sai do `head`, uma
   por ciclo, quando `wr_ready = 1`. O `retire_team` faz commit de no máximo
   um store por ciclo, mas o buffer conta todos os bits de `st_commit`.
-- `wr_addr` é alinhado em 8 bytes, `wr_data` já traz os bytes na posição e
-  `wr_strb` marca os bytes gravados.
+- `wr.addr` é alinhado em 8 bytes, `wr.data` já traz os bytes na posição e
+  `wr.strb` marca os bytes gravados.
+- A entrada (`sb_ent_t`) guarda o store na forma que a busca e a escrita usam:
+  `dw` (número da palavra de 64 bits), `mask` (bytes gravados) e `lane` (dado
+  deslocado para esses bytes). A AGU calcula os três uma vez, na escrita da
+  entrada, e o buffer não guarda o endereço de byte nem o `op`.
 - No flush, as entradas *reservada* e *finished* voltam a *livre* e o `tail`
   recua para o `commit_ptr`. As *completed* ficam e continuam visíveis para os
   loads. Um `st_commit` do mesmo ciclo é aplicado antes do flush.
 - A busca considera as entradas *finished* e *completed* do `head` até a cor
-  do load e devolve o store mais novo que se sobrepõe a ele (`fw_idx`).
-  `fw_full` diz se esse store cobre todos os bytes do load; só então
-  `fw_data` serve como dado. Uma cor que já saiu do buffer não seleciona
+  do load e devolve o store mais novo que se sobrepõe a ele (`fw_resp.idx`).
+  `fw_resp.full` diz se esse store cobre todos os bytes do load; só então
+  `fw_resp.data` serve como dado. Uma cor que já saiu do buffer não seleciona
   nada.
+- A busca testa todas as entradas em paralelo e escolhe o store mais novo sem
+  percorrer as entradas em ordem: uma entrada vence quando nenhuma outra que
+  também se sobrepõe ao load é mais nova que ela. Saber se uma entrada é mais
+  nova que outra depende só do `head`, não do load, e a resposta sai por um mux
+  AND-OR. Antes, um laço guardava o melhor store até então e comparava cada
+  entrada com ele; isso punha 12 comparadores e muxes em série, e era o caminho
+  crítico do bloco no LibreLane.
 
 ## `load_buffer`
 
@@ -88,23 +112,36 @@ portas: wiki `Memory.md`, "Load buffer: interface do bloco".
 |---|---|
 | Controle | `clk`, `reset`, `flush` |
 | Dispatch | `lb_alloc[W]` (entrada); `lb_free`, `lb_tail` (saída) |
-| Execução do load | `ex_valid`, `ex_idx`, `ex_addr`, `ex_op`, `ex_color`, `ex_dst_tag`, `ex_age`, `ex_fw_match`, `ex_fw_full`, `ex_fw_idx` (entrada); `ex_done` (saída) |
+| Execução do load | `ex_valid`, `ex` (`ld_ex_t`) (entrada); `ex_done` (saída) |
 | Store que saiu | `ret_valid`, `ret_idx` (entrada, do `store_buffer`) |
-| Reemissão | `reissue_valid`, `reissue_idx`, `reissue_addr`, `reissue_op`, `reissue_color`, `reissue_dst_tag`, `reissue_age` (saída); `reissue_ready` (entrada) |
-| Execução do store | `sx_valid`, `sx_addr`, `sx_op`, `sx_age` (entrada) |
+| Reemissão | `reissue_valid`, `reissue` (`ld_info_t`) (saída); `reissue_ready` (entrada) |
+| Execução do store | `sx_valid`, `sx` (`st_chk_t`) (entrada) |
 | Violação | `viol_valid`, `viol_age` (saída, combinacional) |
 | ROB | `ld_commit[W]` (entrada) |
 
 ### Garantias
 
-- `ex_done = 0` só com cobertura parcial (`ex_fw_match && !ex_fw_full`): o load
-  passa a *esperando* pelo store `ex_fw_idx`. Se esse store sai no mesmo ciclo,
+- `ex_done = 0` só com cobertura parcial (`ex.fw.match && !ex.fw.full`): o load
+  passa a *esperando* pelo store `ex.fw.idx`. Se esse store sai no mesmo ciclo,
   o load já fica pronto para reemissão.
 - Um load *esperando* só acorda com o store certo: `ret_idx` precisa casar com
   índice e bit de volta.
-- A reemissão oferece o load pronto mais antigo (pelo `age`). Aceito, ele volta
+- A reemissão oferece o load pronto mais antigo. Aceito, ele volta
   a *reservada* até executar de novo pela porta de execução. Nada é oferecido
   no ciclo do flush.
+- "Mais antigo" é o reservado primeiro: o buffer é alocado em ordem de
+  programa, então essa ordem coincide com o `age`. A escolha usa uma matriz de
+  idade, sem subtração de `age`: um bit por par de entradas (`N*(N-1)/2`, 120
+  para 16 entradas), "a entrada i é mais antiga que a j". A reserva de uma
+  entrada escreve todos os pares dela: é mais nova que toda entrada já no
+  buffer e, no mesmo ciclo, o slot menor é o mais antigo. Commit e flush não
+  mexem na matriz; os bits de uma entrada livre ficam velhos, a seleção os
+  ignora (só olha entradas prontas) e a próxima reserva os reescreve. A
+  vencedora é `pronta[i] & AND_j(!pronta[j] | mais_antiga[i][j])`, um one-hot
+  que escolhe a entrada inteira por AND-OR. Cada entrada guarda o load como
+  executou, num `ld_info_t` (`idx`, `addr`, `op`, `color`, `dst_tag`, `age`),
+  e `reissue` é esse struct. O `idx` guardado é o próprio ponteiro da
+  entrada, com o bit de volta, que não muda enquanto ela está em uso.
 - A violação compara o store que executa com os loads *finished* mais novos
   que ele e com o load que termina no mesmo ciclo. Loads *reservada* ou
   *esperando* não entram: ainda não leram nada.
@@ -132,7 +169,7 @@ contrato: wiki `Memory.md`, "Memória de dados síncrona".
 |---|---|
 | Controle | `clk`, `reset` |
 | Leitura | `rd_valid`, `rd_addr` (entrada); `rd_ready`, `rd_resp_valid`, `rd_resp_data` (saída) |
-| Escrita | `wr_valid`, `wr_addr`, `wr_data`, `wr_strb` (entrada); `wr_ready` (saída) |
+| Escrita | `wr_valid`, `wr` (`dmem_wr_t`) (entrada); `wr_ready` (saída) |
 
 ### Garantias
 
@@ -171,9 +208,9 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 |---|---|
 | Controle | `clk`, `reset`, `flush` |
 | AGU (load) | `agu_valid`, `agu_resp`, `agu_op`, `agu_lsq_idx`, `agu_color` (entrada); `agu_ready` (saída) |
-| Reemissão | `reissue_valid`, `reissue_idx`, `reissue_addr`, `reissue_op`, `reissue_color`, `reissue_dst_tag`, `reissue_age` (entrada); `reissue_ready` (saída) |
-| Busca no store buffer | `fw_addr`, `fw_op`, `fw_color` (saída); `fw_match`, `fw_full`, `fw_data`, `fw_idx` (entrada) |
-| Load buffer | `ex_valid`, `ex_idx`, `ex_addr`, `ex_op`, `ex_color`, `ex_dst_tag`, `ex_age`, `ex_fw_match`, `ex_fw_full`, `ex_fw_idx` (saída) |
+| Reemissão | `reissue_valid`, `reissue` (`ld_info_t`) (entrada); `reissue_ready` (saída) |
+| Busca no store buffer | `fw_req` (`fw_req_t`, saída); `fw_resp` (`fw_resp_t`, entrada) |
+| Load buffer | `ex_valid`, `ex` (`ld_ex_t`) (saída) |
 | Memória | `rd_valid`, `rd_addr` (saída); `rd_ready`, `rd_resp_valid`, `rd_resp_data` (entrada) |
 | Completion | `lsu_resp_valid`, `lsu_resp` (saída); `lsu_resp_ready` (entrada) |
 
@@ -182,7 +219,7 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 - E1 escolhe o load mais antigo (pelo `age`) entre o reemitido e o da AGU. O
   outro recebe `ready = 0`. Um load da AGU com exceção recebe `agu_ready = 1`
   e é ignorado.
-- Sem match na busca, o load pede a leitura; com `fw_full`, usa `fw_data`;
+- Sem match na busca, o load pede a leitura; com `fw_resp.full`, usa `fw_resp.data`;
   com cobertura parcial, é aceito na hora e vai para *esperando* no load
   buffer, sem leitura e sem resposta.
 - `ex_valid` e o `ready` da fonte só sobem no ciclo do aceite. `rd_valid` não
@@ -200,10 +237,11 @@ O caminho do load, em dois estágios. Tabela de portas: wiki `Memory.md`,
 
 ## Teste
 
-`tb/unit/load_buffer_tb.sv` (54 verificações), casos L1 a L12: reset,
+`tb/unit/load_buffer_tb.sv` (67 verificações), casos L1 a L12: reset,
 reserva, execução (memória, forwarding, cobertura parcial), acordar e
 reemitir, store que sai no ciclo em que o load decide esperar, bit de volta no
-acordar, reemissão pelo mais antigo, violação (idade, bytes, volta do `age`,
+acordar, reemissão pelo mais antigo (fora de ordem de execução, depois da
+volta do anel e depois de commit e flush seguidos de novas reservas), violação (idade, bytes, volta do `age`,
 load esperando), violação com o load do mesmo ciclo, commit, flush e buffer
 cheio. Seis mutações do RTL fazem o teste falhar: sem a checagem do load do
 mesmo ciclo, reemissão por índice, sem o caso do store que sai no mesmo ciclo,
@@ -231,13 +269,14 @@ forwarding ignorando E2 ocupado, load com exceção não aceito, leitura durante
 o `drop`, resposta no ciclo do flush, `LH` sem extensão de sinal) fazem o
 teste falhar.
 
-`tb/unit/store_buffer_tb.sv` (202 verificações), casos S1 a S12: reset,
+`tb/unit/store_buffer_tb.sv` (213 verificações), casos S1 a S13: reset,
 reserva de um bundle, execução fora de ordem com escrita em ordem (commit e
 escrita no mesmo ciclo), formato da escrita por tamanho e posição, memória
 ocupada, flush com *completed* que ficam, commit e flush no mesmo ciclo,
 store com exceção, buffer cheio, volta dos ponteiros, busca de forwarding
 (cobertura total e parcial, cor antes do primeiro store, entrada reservada
-ignorada, *completed* ainda visível) e dois commits no mesmo ciclo. Quatro
-mutações do RTL (flush que descarta o commit do mesmo ciclo, busca pelo mais
-antigo, cobertura sempre total, cor sem teste de validade) fazem o teste
-falhar.
+ignorada, *completed* ainda visível), dois commits no mesmo ciclo e busca de
+forwarding com o `head` no meio do buffer, em que o store mais novo não é o de
+maior índice. Cinco mutações do RTL (flush que descarta o commit do mesmo
+ciclo, busca pelo mais antigo, busca pelo maior índice, cobertura sempre total,
+cor sem teste de validade) fazem o teste falhar.
