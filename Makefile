@@ -200,8 +200,9 @@ $(TESTS): %: %_tb.sv $(RTL) | $(BUILD) $(if $(filter 3,$(LEVEL)),$(SPECIFY_LIB))
 	  dir=$(BUILD)/$@_$$(echo $$p | tr ',=' '__'); \
 	  $(VSIM) --top-module $@_tb $$flag --Mdir $$dir -o sim $(RTL) $< > $$dir.log 2>&1 \
 	    || { cat $$dir.log; echo "$@ ($$p) BUILD FAIL"; exit 1; }; \
-	  out=$$($$dir/sim 2>&1) || true; echo "$$out"; \
-	  echo "$$out" | grep -q PASS || { echo "$@ ($$p) FAIL"; exit 1; }; \
+	  out=$$($$dir/sim 2>&1) || true; \
+	  echo "$$out" | grep -q PASS || { echo "$$out"; echo "$@ ($$p) FAIL"; exit 1; }; \
+	  echo "$@ N1$$( [ $$p = none ] || echo " ($$p)"): $$(echo "$$out" | grep PASS | tail -1)"; \
 	done
 	@$(if $(GATE),$(if $(filter 2 3,$(LEVEL)),$(call gate_sim,2,-DFUNCTIONAL -DUNIT_DELAY=#0)))
 	@$(if $(GATE),$(if $(filter 3,$(LEVEL)),$(if $(filter-out $(NO_N3),$@),$(call gate_sim,3,-gspecify -DUSE_SDF -DSDF_FILE='"$(CURDIR)/$(SDF)"'))))
